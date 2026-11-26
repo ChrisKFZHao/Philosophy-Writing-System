@@ -127,12 +127,34 @@ def year_of(stem: str) -> str:
     return segments[1] if len(segments) > 1 else ""
 
 
-def insert_page_markers(text: str, page_breaks: list[dict]) -> str:
+def insert_page_markers(text: str, page_breaks: list[dict],
+                        labels: dict[str, str] | None = None) -> str:
     """Insert ⟦pLABEL⟧ at each offset, from the largest offset down."""
+    labels = labels or {}
     for page_break in sorted(page_breaks, key=lambda item: int(item["offset"]), reverse=True):
         offset = int(page_break["offset"])
-        text = text[:offset] + f"⟦p{page_break['page_label']}⟧" + text[offset:]
+        label = labels.get(page_break["page_label"], page_break["page_label"])
+        text = text[:offset] + f"⟦p{label}⟧" + text[offset:]
     return text
+
+
+def map_page_value(value: str, labels: dict[str, str]) -> str:
+    """Map a locator label or ``A-B`` page range through the override map."""
+    if not labels or not value:
+        return value
+    if "-" in value:
+        start, end = value.split("-", 1)
+        start, end = labels.get(start, start), labels.get(end, end)
+        return start if start == end else f"{start}-{end}"
+    return labels.get(value, value)
+
+
+def map_page_labels(text: str, labels: dict[str, str]) -> str:
+    """Rewrite existing ⟦p…⟧ markers through an override map."""
+    if not labels:
+        return text
+    return PAGE_MARKER.sub(
+        lambda match: f"⟦p{labels.get(match.group(1), match.group(1))}⟧", text)
 
 
 def marker_labels(text: str) -> list[str]:
@@ -311,6 +333,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
     by_id = {block["unit_id"]: block for block in blocks}
     overrides = read_json(reader_dir / "reader.json") or {}
     epigraph_ids = set(overrides.get("epigraph") or [])
+    page_labels = overrides.get("page_labels") or {}
     row = index_row(root, stem)
 
     units: list[dict] = []
@@ -329,9 +352,11 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
             continue
         layout = block.get("layout") or {}
         kind = layout.get("kind") or "body"
-        en = insert_page_markers(block.get("text_span") or "", layout.get("page_breaks") or [])
-        zh = translation.get("zh") or ""
+        en = insert_page_markers(block.get("text_span") or "", layout.get("page_breaks") or [],
+                                 page_labels)
+        zh = map_page_labels(translation.get("zh") or "", page_labels)
         page = (block.get("locator") or {}).get("value") or ""
+        page = map_page_value(page, page_labels)
         if marker_labels(zh) != marker_labels(en):
             errors.append(f"page-markers:{unit_id}")
         if kind == "footnote":
@@ -366,8 +391,9 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
 
     user_notes = user_notes_of(read_json(reader_dir / "user-notes.json"))
 
-    if included_pages:
-        page_range = f"{first_page(included_pages[0])}–{last_page(included_pages[-1])}"
+    numbered_pages = [page for page in included_pages if page[:1].isdigit()]
+    if numbered_pages:
+        page_range = f"{first_page(numbered_pages[0])}–{last_page(numbered_pages[-1])}"
     else:
         page_range = ""
     model = (first_translation or {}).get("model") or ""
