@@ -268,7 +268,7 @@ class ReaderBuildTests(unittest.TestCase):
         self.write_translations(make_translation("u1", "一"), make_translation("u2", "二"),
                                 make_translation("u3", "三"))
         self.write_json("reader.json", {
-            "page_labels": {"image 2": "248", "image 3": "249"},
+            "page_labels": {"image 2": "248", "image 3": "249", "image 99": "999"},
             "kinds": {"u3": "body", "ghost": "body"},
         })
         code, report = self.run_build()
@@ -277,19 +277,22 @@ class ReaderBuildTests(unittest.TestCase):
         self.assertEqual([unit["page"] for unit in data["units"]], ["248", "248-249", "249"])
         self.assertEqual([unit["kind"] for unit in data["units"]], ["body", "body", "body"])
         self.assertIn("kind-unknown:ghost", report["warnings"])
+        self.assertIn("page-label-unknown:image 99", report["warnings"])
 
     def test_flow_auto_and_overrides(self):
         self.write_blocks(
-            make_unit("u1", "First sentence."),
+            make_unit("u1", "First sentence"),
             make_unit("u2", "continued in lower case."),
             make_unit("u3", "Third paragraph."))
         self.write_translations(make_translation("u1", "一"), make_translation("u2", "二"),
                                 make_translation("u3", "三"))
-        code, _ = self.run_build()
+        self.write_json("reader.json", {"flow": {"auto": True}})
+        code, report = self.run_build()
         self.assertEqual(code, 0)
         self.assertEqual([unit["flow"] for unit in self.data()["units"]],
                          [False, True, False])
-        self.write_json("reader.json", {"flow": {"off": ["u2"], "on": ["u3"]}})
+        self.assertEqual(report["flow_units"], 1)
+        self.write_json("reader.json", {"flow": {"auto": True, "off": ["u2"], "on": ["u3"]}})
         code, report = self.run_build()
         self.assertEqual(code, 0)
         self.assertEqual([unit["flow"] for unit in self.data()["units"]],
@@ -298,6 +301,27 @@ class ReaderBuildTests(unittest.TestCase):
         code, report = self.run_build()
         self.assertEqual(code, 0)
         self.assertIn("flow-unknown:u9", report["warnings"])
+
+    def test_flow_stops_at_closed_paragraph_and_non_body(self):
+        self.write_blocks(
+            make_unit("u1", "A complete sentence."),
+            make_unit("u2", "lower case after a full stop."),
+            make_unit("h1", "Heading", kind="heading"),
+            make_unit("u3", "lower case after a heading."))
+        self.write_translations(make_translation("u1", "一"), make_translation("u2", "二"),
+                                make_translation("h1", "标题"), make_translation("u3", "三"))
+        self.write_json("reader.json", {"flow": {"auto": True}})
+        code, _ = self.run_build()
+        self.assertEqual(code, 0)
+        self.assertEqual([unit["flow"] for unit in self.data()["units"]],
+                         [False, False, False, False])
+
+    def test_colophon_keeps_labelled_page_numbers(self):
+        self.write_blocks(make_unit("u1", "one", page="p. 848"))
+        self.write_translations(make_translation("u1", "一"))
+        code, _ = self.run_build()
+        self.assertEqual(code, 0)
+        self.assertIn("848", self.data()["meta"]["colophon"])
 
     def test_index_author_title_and_year(self):
         index = "\n".join([

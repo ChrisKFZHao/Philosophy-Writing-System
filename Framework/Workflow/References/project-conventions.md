@@ -78,9 +78,9 @@ Private/Bibliography/
 **Reading-page overrides (`Reader/{stem}/reader.json`).** Optional and tracked. All keys are data-level corrections; `reader-build.py` never guesses document-specific values.
 - Framing: `key`, `title_zh`, `author_zh`, `venue`, `section_label`, `footer`, `epigraph` (unit ids).
 - `footnote_kinds`: note number → `citation` / `acknowledgement` / `other` / `substantive`.
-- `page_labels`: raw locator → printed label, e.g. `{"image 2": "248"}`; also maps `A-B` ranges. Use when the PDF carries no printed page labels.
+- `page_labels`: raw locator → printed label, e.g. `{"image 2": "248"}`; also maps `A-B` ranges when both ends are mapped. Use when the PDF carries no printed page labels. Unknown keys warn.
 - `kinds`: unit id → `body` / `heading` / `blockquote` / `footnote`. An explicit escape hatch for extractor misclassification; unknown ids warn.
-- `flow`: `{"auto": true, "on": [], "off": []}`. A body unit continues the previous body paragraph when its source text starts lowercase (auto); `on` / `off` force or break a unit. Unknown ids warn. Annotations stay anchored to unit ids, so grouping must never merge or renumber units.
+- `flow`: `{"auto": false, "on": [], "off": []}`. Enable `auto` per document to treat a body unit as continuing the previous body paragraph when its source text starts lowercase and the previous unit does not end in sentence punctuation; `on` / `off` force or break a unit (`off` wins). A bare list `[ids]` is accepted as legacy explicit `on` with `auto` off. Unknown ids warn. Annotations stay anchored to unit ids, so grouping must never merge or renumber units.
 
 **Analysis levels (progressive, append-only):**
 - Level 0.5: Summary — core thesis + argument route + key concepts + interlocutors + topics — *trigger: PDF ingestion (`phil:research ingest` → `method.dialectic.summarize`)*. A monograph's summary carries per-chapter segments; an edited collection yields a volume summary plus one independent summary per member paper.

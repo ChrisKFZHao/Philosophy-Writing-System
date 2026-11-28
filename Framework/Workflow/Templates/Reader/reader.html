@@ -61,7 +61,7 @@ header.mast { grid-column: 1 / -1; display: grid; grid-template-columns: var(--l
 .unit.kind-heading .zh { font-weight: 600; text-align: center; letter-spacing: .15em; }
 .para > .unit.epigraph, .para > .unit.epigraph .zh { display: block; }
 .unit.epigraph .zh { text-align: right; font-size: .92em; color: var(--soft); letter-spacing: .05em; }
-.unit.epigraph + .unit.epigraph { margin-bottom: 2.4em; }
+.para:has(.epigraph) { margin-bottom: 2.4em; }
 .unit .en { display: none; margin: .55em 0 .5em; padding-left: 1.1em; border-left: 1px solid var(--hair); font: .84em/1.75 var(--latin); color: var(--soft); text-align: left; hyphens: auto; }
 .unit.open .en { display: block; animation: fade .3s ease-out; }
 @keyframes fade { from { opacity: 0; } }
@@ -587,8 +587,10 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
     const unit = e.target.closest(".page .unit");
     if (!unit || unit === hoverUnit) return;
     hoverUnit = unit;
-    const base = page.getBoundingClientRect(), r = unit.getBoundingClientRect();
-    add.style.left = (r.right - base.left + 10) + "px";
+    const base = page.getBoundingClientRect();
+    const r = unit.getBoundingClientRect();
+    const col = (unit.closest(".para") || unit).getBoundingClientRect();
+    add.style.left = (col.right - base.left + 10) + "px";
     add.style.top = (r.top - base.top + 6) + "px";
     add.classList.add("show");
   });
@@ -609,15 +611,15 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
     if (matchMedia("(max-width: 1180px)").matches) {
       layer.querySelectorAll(".note").forEach(card => {
         const unit = document.getElementById(card.dataset.unit);
-        if (unit && card.parentElement !== unit) unit.appendChild(card);
+        const holder = unit && (unit.closest(".para") || unit);
+        if (holder && card.parentElement !== holder) holder.appendChild(card);
       });
       return;
     }
-    layer.querySelectorAll(".note").length || page.querySelectorAll(".unit > .note").forEach(c => layer.appendChild(c));
-    page.querySelectorAll(".unit > .note").forEach(c => layer.appendChild(c));
+    page.querySelectorAll(".unit > .note, .para > .note").forEach(c => layer.appendChild(c));
     const base = page.getBoundingClientRect();
-    const textCol = page.querySelector(".unit .zh");
-    const left = textCol ? textCol.parentElement.getBoundingClientRect().right - base.left + 34 : 0;
+    const textCol = page.querySelector(".para");
+    const left = textCol ? textCol.getBoundingClientRect().right - base.left + 34 : 0;
     const cards = [...layer.querySelectorAll(".note")].map(card => {
       const anchor = document.querySelector(`[data-note="${card.dataset.note}"]:not(.note)`) || document.getElementById(card.dataset.unit);
       return { card, top: anchor ? anchor.getBoundingClientRect().top - base.top : 0 };

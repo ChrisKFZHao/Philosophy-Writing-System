@@ -144,9 +144,15 @@ def map_page_value(value: str, labels: dict[str, str]) -> str:
         return value
     if "-" in value:
         start, end = value.split("-", 1)
-        start, end = labels.get(start, start), labels.get(end, end)
-        return start if start == end else f"{start}-{end}"
+        if start in labels and end in labels:
+            start, end = labels[start], labels[end]
+            return start if start == end else f"{start}-{end}"
     return labels.get(value, value)
+
+
+def label_parts(value: str) -> list[str]:
+    """Split a locator label or range into its component labels."""
+    return [part.strip() for part in value.split("-", 1)] if "-" in value else [value]
 
 
 def map_page_labels(text: str, labels: dict[str, str]) -> str:
@@ -340,18 +346,27 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
         flow_cfg = flow_cfg or {}
         flow_on = set(flow_cfg.get("on") or [])
         flow_off = set(flow_cfg.get("off") or [])
-        flow_auto = flow_cfg.get("auto", True)
+        flow_auto = flow_cfg.get("auto", False)
     kind_overrides = overrides.get("kinds") or {}
     page_labels = overrides.get("page_labels") or {}
     for unit_id in sorted(set(kind_overrides) - set(by_id)):
         warnings.append(f"kind-unknown:{unit_id}")
     for unit_id in sorted((flow_on | flow_off) - set(by_id)):
         warnings.append(f"flow-unknown:{unit_id}")
+    used_labels: set[str] = set()
+    for block in blocks:
+        value = (block.get("locator") or {}).get("value") or ""
+        used_labels.update(label_parts(value))
+        for page_break in (block.get("layout") or {}).get("page_breaks") or []:
+            used_labels.update(label_parts(page_break.get("page_label") or ""))
+    for raw_label in sorted(set(page_labels) - used_labels):
+        warnings.append(f"page-label-unknown:{raw_label}")
     row = index_row(root, stem)
 
     units: list[dict] = []
     footnotes: list[dict] = []
     prev_kind: str | None = None
+    prev_en: str = ""
     included_zh: dict[str, str] = {}
     included_pages: list[str] = []
     footnote_kinds = overrides.get("footnote_kinds") or {}
@@ -373,9 +388,13 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
         page = map_page_value(page, page_labels)
         if marker_labels(zh) != marker_labels(en):
             errors.append(f"page-markers:{unit_id}")
+        plain_en = PAGE_MARKER.sub("", en).strip()
+        prev_plain = re.sub(r"\d+$", "", PAGE_MARKER.sub("", prev_en).strip()).rstrip()
+        prev_closed = bool(prev_plain) and prev_plain[-1] in ".!?;:\"'”’)"
         auto_flow = (flow_auto and kind == "body" and prev_kind == "body"
-                     and PAGE_MARKER.sub("", en).lstrip()[:1].islower())
-        flow = unit_id in flow_on or (auto_flow and unit_id not in flow_off)
+                     and plain_en[:1].islower() and not prev_closed)
+        flow = (kind == "body" and unit_id not in flow_off
+                and (unit_id in flow_on or auto_flow))
         if kind == "footnote":
             footnotes.append({"id": unit_id, "page": page, "en": en, "zh": zh})
         else:
@@ -383,6 +402,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
                           "en": en, "zh": zh, "epigraph": unit_id in epigraph_ids,
                           "flow": flow})
             prev_kind = kind
+            prev_en = en
         included_zh[unit_id] = zh
         included_pages.append(page)
 
@@ -410,7 +430,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
 
     user_notes = user_notes_of(read_json(reader_dir / "user-notes.json"))
 
-    numbered_pages = [page for page in included_pages if page[:1].isdigit()]
+    numbered_pages = [page for page in included_pages if any(ch.isdigit() for ch in page)]
     if numbered_pages:
         page_range = f"{first_page(numbered_pages[0])}–{last_page(numbered_pages[-1])}"
     else:
@@ -454,6 +474,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
         "stem": stem,
         "output": str(out_path) if html is not None else "",
         "units": len(units),
+        "flow_units": sum(1 for unit in units if unit["flow"]),
         "footnotes": len(footnotes),
         "footnote_notes": len(footnote_notes),
         "notes": len(notes),
