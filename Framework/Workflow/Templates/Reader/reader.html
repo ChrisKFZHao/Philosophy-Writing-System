@@ -50,7 +50,7 @@ header.mast { grid-column: 1 / -1; display: grid; grid-template-columns: var(--l
 
 /* Paragraphs: a .para groups the extraction units that belong to one printed paragraph */
 .para { position: relative; margin: 0 0 1.05em; text-align: justify; }
-.unit { position: relative; }
+.unit { position: static; }
 .para > .unit { display: inline; }
 .para > .unit .zh { display: inline; }
 .unit .zh { cursor: pointer; transition: color .2s; }
