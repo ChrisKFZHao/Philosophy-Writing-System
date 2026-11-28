@@ -75,6 +75,13 @@ Private/Bibliography/
 └── INDEX.md                          Master inventory (KEY, analysis level, topics tags)
 ```
 
+**Reading-page overrides (`Reader/{stem}/reader.json`).** Optional and tracked. All keys are data-level corrections; `reader-build.py` never guesses document-specific values.
+- Framing: `key`, `title_zh`, `author_zh`, `venue`, `section_label`, `footer`, `epigraph` (unit ids).
+- `footnote_kinds`: note number → `citation` / `acknowledgement` / `other` / `substantive`.
+- `page_labels`: raw locator → printed label, e.g. `{"image 2": "248"}`; also maps `A-B` ranges. Use when the PDF carries no printed page labels.
+- `kinds`: unit id → `body` / `heading` / `blockquote` / `footnote`. An explicit escape hatch for extractor misclassification; unknown ids warn.
+- `flow`: `{"auto": true, "on": [], "off": []}`. A body unit continues the previous body paragraph when its source text starts lowercase (auto); `on` / `off` force or break a unit. Unknown ids warn. Annotations stay anchored to unit ids, so grouping must never merge or renumber units.
+
 **Analysis levels (progressive, append-only):**
 - Level 0.5: Summary — core thesis + argument route + key concepts + interlocutors + topics — *trigger: PDF ingestion (`phil:research ingest` → `method.dialectic.summarize`)*. A monograph's summary carries per-chapter segments; an edited collection yields a volume summary plus one independent summary per member paper.
 - Level 1: Argument reconstruction — *trigger: selected as a paper dependency*

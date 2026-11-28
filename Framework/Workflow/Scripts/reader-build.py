@@ -333,12 +333,25 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
     by_id = {block["unit_id"]: block for block in blocks}
     overrides = read_json(reader_dir / "reader.json") or {}
     epigraph_ids = set(overrides.get("epigraph") or [])
-    flow_ids = set(overrides.get("flow") or [])
+    flow_cfg = overrides.get("flow")
+    if isinstance(flow_cfg, list):
+        flow_on, flow_off, flow_auto = set(flow_cfg), set(), False
+    else:
+        flow_cfg = flow_cfg or {}
+        flow_on = set(flow_cfg.get("on") or [])
+        flow_off = set(flow_cfg.get("off") or [])
+        flow_auto = flow_cfg.get("auto", True)
+    kind_overrides = overrides.get("kinds") or {}
     page_labels = overrides.get("page_labels") or {}
+    for unit_id in sorted(set(kind_overrides) - set(by_id)):
+        warnings.append(f"kind-unknown:{unit_id}")
+    for unit_id in sorted((flow_on | flow_off) - set(by_id)):
+        warnings.append(f"flow-unknown:{unit_id}")
     row = index_row(root, stem)
 
     units: list[dict] = []
     footnotes: list[dict] = []
+    prev_kind: str | None = None
     included_zh: dict[str, str] = {}
     included_pages: list[str] = []
     footnote_kinds = overrides.get("footnote_kinds") or {}
@@ -352,7 +365,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
             errors.append(f"stale:{unit_id}")
             continue
         layout = block.get("layout") or {}
-        kind = layout.get("kind") or "body"
+        kind = kind_overrides.get(unit_id, layout.get("kind") or "body")
         en = insert_page_markers(block.get("text_span") or "", layout.get("page_breaks") or [],
                                  page_labels)
         zh = map_page_labels(translation.get("zh") or "", page_labels)
@@ -360,12 +373,16 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
         page = map_page_value(page, page_labels)
         if marker_labels(zh) != marker_labels(en):
             errors.append(f"page-markers:{unit_id}")
+        auto_flow = (flow_auto and kind == "body" and prev_kind == "body"
+                     and PAGE_MARKER.sub("", en).lstrip()[:1].islower())
+        flow = unit_id in flow_on or (auto_flow and unit_id not in flow_off)
         if kind == "footnote":
             footnotes.append({"id": unit_id, "page": page, "en": en, "zh": zh})
         else:
             units.append({"id": unit_id, "kind": kind, "page": page,
                           "en": en, "zh": zh, "epigraph": unit_id in epigraph_ids,
-                          "flow": unit_id in flow_ids})
+                          "flow": flow})
+            prev_kind = kind
         included_zh[unit_id] = zh
         included_pages.append(page)
 

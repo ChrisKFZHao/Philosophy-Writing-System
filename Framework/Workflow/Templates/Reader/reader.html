@@ -72,8 +72,8 @@ body.parallel .unit .en { display: block; margin: 0; animation: none; }
 body.parallel .unit .zh { cursor: text; }
 
 /* Page numbers: old-style figures in the left margin; a faint hairline where a page turns mid-paragraph */
-.pb { display: inline-block; width: .6em; height: .9em; vertical-align: -.08em; }
-.pb::before { content: ""; display: inline-block; width: 1px; height: .9em; margin-left: .28em; background: var(--faint); opacity: .6; }
+.pb { display: inline-block; width: 0; height: 0; vertical-align: baseline; }
+.pb::before { display: none; }
 .pb::after { content: attr(data-page); position: absolute; left: calc(-1 * var(--gap) - var(--left)); width: var(--left); text-align: right;
   font: 13px var(--latin); line-height: calc(var(--size) * 1.95); color: var(--faint); letter-spacing: .04em; }
 .pb.start { width: 0; }

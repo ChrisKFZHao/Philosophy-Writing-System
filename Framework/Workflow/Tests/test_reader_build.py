@@ -260,6 +260,45 @@ class ReaderBuildTests(unittest.TestCase):
         self.assertFalse(data["units"][0]["epigraph"])
         self.assertTrue(data["units"][1]["epigraph"])
 
+    def test_page_labels_kind_override_and_unknown_warning(self):
+        self.write_blocks(
+            make_unit("u1", "one", page="image 2"),
+            make_unit("u2", "two", page="image 2-image 3"),
+            make_unit("u3", "quote", page="image 3", kind="blockquote"))
+        self.write_translations(make_translation("u1", "一"), make_translation("u2", "二"),
+                                make_translation("u3", "三"))
+        self.write_json("reader.json", {
+            "page_labels": {"image 2": "248", "image 3": "249"},
+            "kinds": {"u3": "body", "ghost": "body"},
+        })
+        code, report = self.run_build()
+        self.assertEqual(code, 0)
+        data = self.data()
+        self.assertEqual([unit["page"] for unit in data["units"]], ["248", "248-249", "249"])
+        self.assertEqual([unit["kind"] for unit in data["units"]], ["body", "body", "body"])
+        self.assertIn("kind-unknown:ghost", report["warnings"])
+
+    def test_flow_auto_and_overrides(self):
+        self.write_blocks(
+            make_unit("u1", "First sentence."),
+            make_unit("u2", "continued in lower case."),
+            make_unit("u3", "Third paragraph."))
+        self.write_translations(make_translation("u1", "一"), make_translation("u2", "二"),
+                                make_translation("u3", "三"))
+        code, _ = self.run_build()
+        self.assertEqual(code, 0)
+        self.assertEqual([unit["flow"] for unit in self.data()["units"]],
+                         [False, True, False])
+        self.write_json("reader.json", {"flow": {"off": ["u2"], "on": ["u3"]}})
+        code, report = self.run_build()
+        self.assertEqual(code, 0)
+        self.assertEqual([unit["flow"] for unit in self.data()["units"]],
+                         [False, False, True])
+        self.write_json("reader.json", {"flow": {"on": ["u9"]}})
+        code, report = self.run_build()
+        self.assertEqual(code, 0)
+        self.assertIn("flow-unknown:u9", report["warnings"])
+
     def test_index_author_title_and_year(self):
         index = "\n".join([
             "# Index",
