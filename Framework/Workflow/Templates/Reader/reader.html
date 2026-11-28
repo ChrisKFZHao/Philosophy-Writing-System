@@ -48,18 +48,25 @@ header.mast { grid-column: 1 / -1; display: grid; grid-template-columns: var(--l
 
 .section-open { margin: 0 0 2.6rem; text-align: center; font-size: 13px; letter-spacing: .6em; color: var(--faint); }
 
-/* Paragraphs */
-.unit { position: relative; margin: 0 0 1.05em; }
-.unit .zh { text-align: justify; cursor: pointer; transition: color .2s; }
+/* Paragraphs: a .para groups the extraction units that belong to one printed paragraph */
+.para { position: relative; margin: 0 0 1.05em; text-align: justify; }
+.unit { position: relative; }
+.para > .unit { display: inline; }
+.para > .unit .zh { display: inline; }
+.unit .zh { cursor: pointer; transition: color .2s; }
 .unit .zh:hover { color: color-mix(in srgb, var(--ink) 88%, var(--accent)); }
+.para > .unit.kind-blockquote, .para > .unit.kind-blockquote .zh { display: block; }
 .unit.kind-blockquote .zh, .unit.kind-blockquote .en { margin-left: 2em; font-size: .92em; color: var(--soft); }
+.para > .unit.kind-heading, .para > .unit.kind-heading .zh { display: block; }
 .unit.kind-heading .zh { font-weight: 600; text-align: center; letter-spacing: .15em; }
+.para > .unit.epigraph, .para > .unit.epigraph .zh { display: block; }
 .unit.epigraph .zh { text-align: right; font-size: .92em; color: var(--soft); letter-spacing: .05em; }
 .unit.epigraph + .unit.epigraph { margin-bottom: 2.4em; }
 .unit .en { display: none; margin: .55em 0 .5em; padding-left: 1.1em; border-left: 1px solid var(--hair); font: .84em/1.75 var(--latin); color: var(--soft); text-align: left; hyphens: auto; }
 .unit.open .en { display: block; animation: fade .3s ease-out; }
 @keyframes fade { from { opacity: 0; } }
 body.parallel .page { --measure: 60em; }
+body.parallel .para { display: block; }
 body.parallel .unit { display: grid; grid-template-columns: 1fr 1fr; column-gap: 2.2rem; }
 body.parallel .unit .en { display: block; margin: 0; animation: none; }
 body.parallel .unit .zh { cursor: text; }
@@ -229,17 +236,22 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
   const notesByUnit = {};
   for (const n of data.notes || []) (notesByUnit[n.unit_id] ||= []).push(n);
   if (m.section_label) page.insertAdjacentHTML("beforeend", `<div class="section-open">${esc(m.section_label)}</div>`);
-  let lastPage = null;
+  let lastPage = null, para = null;
   for (const u of data.units) {
-    const el = document.createElement("section");
-    el.className = "unit kind-" + u.kind + (u.epigraph ? " epigraph" : "");
+    if (!para || !u.flow) {
+      para = document.createElement("div");
+      para.className = "para";
+      page.appendChild(para);
+    }
+    const el = document.createElement("span");
+    el.className = "unit kind-" + u.kind + (u.epigraph ? " epigraph" : "") + (u.flow ? " flow" : "");
     el.id = u.id;
     let zh = renderZh(u.zh, notesByUnit[u.id] || []);
     const [startPage, ...rest] = String(u.page).split("-");
     if (startPage !== lastPage) zh = `<span class="pb start" data-page="${esc(startPage)}"></span>` + zh;
     lastPage = rest.length ? rest[rest.length - 1] : startPage;
-    el.innerHTML = `<div class="zh" lang="zh-CN">${zh}</div><div class="en" lang="en">${inline(u.en, "en")}</div>`;
-    page.appendChild(el);
+    el.innerHTML = `<span class="zh" lang="zh-CN">${zh}</span><span class="en" lang="en">${inline(u.en, "en")}</span>`;
+    para.appendChild(el);
   }
   const KIND_FN = { citation: "引用", acknowledgement: "致谢", other: "其他", substantive: "" };
   const fnList = data.footnote_notes || null;
@@ -511,7 +523,7 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
   } else {
     notesZh = splitNotes(data.footnotes || [], "zh"); notesEn = splitNotes(data.footnotes || [], "en");
   }
-  document.querySelectorAll(".page > .unit sup.fn").forEach(sup => {
+  document.querySelectorAll(".page .unit sup.fn").forEach(sup => {
     if (kindOf[sup.dataset.n] && kindOf[sup.dataset.n] !== "substantive") sup.classList.add("fn-cite");
   });
   const tip = document.createElement("div");
@@ -572,7 +584,7 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
   page.appendChild(add);
   let hoverUnit = null;
   page.addEventListener("mouseover", e => {
-    const unit = e.target.closest(".page > .unit");
+    const unit = e.target.closest(".page .unit");
     if (!unit || unit === hoverUnit) return;
     hoverUnit = unit;
     const base = page.getBoundingClientRect(), r = unit.getBoundingClientRect();

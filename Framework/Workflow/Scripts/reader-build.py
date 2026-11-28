@@ -333,6 +333,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
     by_id = {block["unit_id"]: block for block in blocks}
     overrides = read_json(reader_dir / "reader.json") or {}
     epigraph_ids = set(overrides.get("epigraph") or [])
+    flow_ids = set(overrides.get("flow") or [])
     page_labels = overrides.get("page_labels") or {}
     row = index_row(root, stem)
 
@@ -363,7 +364,8 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
             footnotes.append({"id": unit_id, "page": page, "en": en, "zh": zh})
         else:
             units.append({"id": unit_id, "kind": kind, "page": page,
-                          "en": en, "zh": zh, "epigraph": unit_id in epigraph_ids})
+                          "en": en, "zh": zh, "epigraph": unit_id in epigraph_ids,
+                          "flow": unit_id in flow_ids})
         included_zh[unit_id] = zh
         included_pages.append(page)
 
