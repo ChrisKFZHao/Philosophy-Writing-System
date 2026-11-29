@@ -1,0 +1,111 @@
+/* Serif template, 16:9 slides as PDF: one of the template sets; the default set lives one level up.
+   Replicates the author's own deck, which uses PowerPoint's default Office layout:
+   13.333 x 7.5 in, title 44pt left-aligned in the title placeholder, body 28/24/20pt with
+   bullets at every level, no slide numbers, black on white. Latin in Garamond, Chinese in
+   SimSun (宋体), Chinese inside quotations in FangSong (仿宋). Selected with `template: serif`.
+   Placeholder positions are the Office theme's, converted from EMU to inches.
+   slides.lua wraps each slide body in <div class="body">; slides.js shrinks a body that overflows. */
+
+@page { size: 13.333in 7.5in; margin: 0; }
+
+/* Chinese quotation marks, dashes, and ellipses take the full-width CJK glyphs. */
+@font-face { font-family: "CJK Punct"; src: local("SimSun"), local("Songti SC"), local("Noto Serif CJK SC"), local("Source Han Serif SC"); unicode-range: U+2014-2015, U+2018-2019, U+201C-201D, U+2026, U+00B7; }
+
+:root {
+  --ink: #000;
+  --muted: #444;
+  --rule: #bbb;
+  /* Garamond is the author's slide face; EB Garamond, then Palatino, stand in where it is missing. */
+  --serif: "CJK Punct", Garamond, "EB Garamond", "Adobe Garamond Pro", "Palatino Linotype", Palatino, Georgia, SimSun, "Songti SC", "Noto Serif CJK SC", serif;
+  /* Quotations are mostly English, so their quotation marks come from the Latin face. */
+  --quote: Garamond, "EB Garamond", "Adobe Garamond Pro", "Palatino Linotype", Georgia, FangSong, STFangsong, SimSun, serif;
+  --w: 13.333in;
+  --h: 7.5in;
+  /* Office theme placeholders: left edge and width shared by title and body. */
+  --left: 0.9167in;
+  --width: 11.5in;
+  --inset: 0.05in 0.1in;
+}
+
+html { font-size: 28pt; }
+body {
+  margin: 0 !important; padding: 0 !important; max-width: none !important;
+  font-family: var(--serif); color: var(--ink); line-height: 1.15;
+  font-variant-numeric: lining-nums;
+  font-synthesis: none; text-spacing-trim: trim-start;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+
+/* Title slide: the Title Slide layout, title anchored to the bottom of its box, centred, 60pt. */
+header#title-block-header {
+  box-sizing: border-box; width: var(--w); height: var(--h); margin: 0;
+  padding: 1.2275in 1.6667in 0;
+  break-after: page; page-break-after: always;
+}
+header .title {
+  box-sizing: border-box; height: 2.6111in; padding: var(--inset); margin: 0; border: none;
+  display: flex; align-items: flex-end; justify-content: center;
+  font-size: 60pt; font-weight: 400; line-height: 1.0; text-align: center; text-wrap: balance;
+}
+header .title + * { margin-top: 0.1in; }
+header .subtitle, header .author, header .date {
+  font-size: 24pt; color: var(--muted); margin: 0; padding: 0 0.1in; text-align: center;
+}
+
+/* Content slides: the Title and Content layout. */
+section.level1 {
+  box-sizing: border-box; width: var(--w); height: var(--h); margin: 0; padding: 0;
+  position: relative; overflow: hidden;
+  break-after: page; page-break-after: always;
+}
+section.level1:last-of-type { break-after: auto; page-break-after: auto; }
+section.level1 > h1 {
+  box-sizing: border-box; position: absolute; left: var(--left); top: 0.3993in;
+  width: var(--width); height: 1.4497in; padding: var(--inset); margin: 0; border: none;
+  display: flex; align-items: center;
+  font-size: 44pt; font-weight: 400; line-height: 1.05;
+}
+section.level1 > .body {
+  box-sizing: border-box; position: absolute; left: var(--left); top: 1.9965in;
+  width: var(--width); height: 4.7587in; padding: var(--inset); overflow: hidden;
+}
+
+/* Bullets: "•" at every level, hanging 0.25in; level 1 at 28pt with 10pt before,
+   level 2 at 24pt with 5pt before, level 3 at 20pt. The first paragraph has no space before. */
+.body ul, .body ol { margin: 0; padding: 0 0 0 0.25in; }
+.body ul ul, .body ul ol, .body ol ul, .body ol ol { padding-left: 0.5in; }
+.body ul { list-style: none; }
+.body ul > li { position: relative; }
+.body ul > li::before { content: "•"; position: absolute; left: -0.25in; font-family: Arial, sans-serif; }
+.body li { margin: 0.357em 0 0; }
+.body li li { font-size: 0.857em; margin-top: 0.208em; }
+.body li li li { font-size: 0.833em; }
+.body > :first-child, .body > :first-child > li:first-child { margin-top: 0; }
+.body p { margin: 0; }
+.body > p { margin-top: 0.357em; }
+
+/* Quotations are bullet items set like their neighbours; the Latin face sets English tighter. */
+.quote { font-family: var(--quote); }
+.body li:has(> .quote) { line-height: 1.08; }
+
+ol.example { list-style: none; padding-left: 0.4in; }
+ol.example > li { position: relative; }
+ol.example > li::before { content: counter(list-item); position: absolute; left: -0.4in; width: 0.25in; text-align: right; }
+
+blockquote { margin: 0.208em 0 0 0.5in; padding: 0; font-family: var(--quote); font-size: 0.857em; border: none; }
+blockquote p { margin: 0; }
+
+div.thesis { margin: 0; font-style: italic; }
+div.thesis p { margin: 0; }
+
+table { border-collapse: collapse; width: 100%; font-size: 0.7em; }
+th { text-align: left; font-weight: 400; font-style: italic; border-bottom: 0.75pt solid var(--ink); padding: 0.05in 0.12in; }
+td { border-bottom: 0.5pt solid var(--rule); padding: 0.05in 0.12in; vertical-align: top; }
+strong { font-weight: 700; }
+em { font-style: italic; }
+figure { margin: 0.1in auto; text-align: center; }
+figure img { max-height: 3.6in; max-width: 100%; }
+figcaption { font-size: 0.65em; }
+
+.notes { display: none; }
+.nowrap { white-space: nowrap; }

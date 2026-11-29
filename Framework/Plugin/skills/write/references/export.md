@@ -6,6 +6,8 @@ Export turns a finished argument into a talk handout, a slide deck, or a Word fi
 
 Use what already exists, in this order: the argument sheets in `{topic}-sheets/`, the manuscript, the conception, `refs.md`. Add no claim, example, objection, or source that these do not contain. Keep every claim at the strength the manuscript gives it. If the material has a gap, write `【待补：…】` and report it.
 
+**Author's presentation style.** If `Private/Style/presentation-style.md` exists, read it first. It records how this author builds slides and handouts. Where it conflicts with the handout or slide rules below, it wins. Rule 2 and the check script still apply.
+
 ## Files
 
 Content files live in `Private/Projects/{topic}/export/`: `{topic}-handout.md` and `{topic}-slides.md`. Rendered files go next to them, with a `.check.json` report for each. Content files are living files and are never versioned.

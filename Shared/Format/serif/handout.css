@@ -1,0 +1,102 @@
+/* Serif template, A4 handout: one of the template sets; the default set lives one level up.
+   Modelled on the author's own handout and thesis: Palatino for Latin text, SimSun (宋体) for Chinese,
+   FangSong (仿宋) for Chinese in quotations, KaiTi (楷体) for definition labels; black ink, hairline rules only.
+   Notes are endnotes; Tufte-style margin notes are not required. Selected with `template: serif`. */
+
+@page {
+  size: A4;
+  margin: 20mm 24mm 20mm;
+  @bottom-center { content: counter(page); font: 8.5pt "Palatino Linotype", Palatino, serif; color: #555; }
+}
+
+@font-face { font-family: "CJK Punct Serif"; src: local("SimSun"), local("Noto Serif SC"), local("Songti SC"); unicode-range: U+2014-2015, U+2018-2019, U+201C-201D, U+2026, U+00B7; }
+
+:root {
+  --ink: #111;
+  --muted: #555;
+  --rule: #bbb;
+  --serif: "CJK Punct Serif", "Palatino Linotype", Palatino, "URW Palladio L", "TeX Gyre Pagella", Georgia, SimSun, "Noto Serif SC", "Songti SC", serif;
+  /* Quotations are mostly English, so their quotation marks come from the Latin face. */
+  --quote: "Palatino Linotype", Palatino, "TeX Gyre Pagella", Georgia, FangSong, STFangsong, SimSun, serif;
+  --label: "Palatino Linotype", Palatino, Georgia, KaiTi, STKaiti, SimSun, serif;
+}
+
+html { font-size: 10.5pt; }
+body {
+  margin: 0 !important; padding: 0 !important; max-width: none !important;
+  font-family: var(--serif); color: var(--ink);
+  line-height: 1.62; text-align: justify; hyphens: auto;
+  font-synthesis: none; /* Chinese stays upright where Latin text is italic */
+  text-spacing-trim: trim-start;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+
+/* Title block: title, author, and date in italics, no rule. */
+header#title-block-header { margin: 0 0 7mm; }
+header#title-block-header p { text-indent: 0; }
+header .title { font-size: 17pt; font-weight: 400; font-style: italic; line-height: 1.25; margin: 0; padding: 0; border: none; text-align: left; }
+header .subtitle { font-size: 12pt; font-style: italic; margin: 1mm 0 0; }
+header .author, header .date { font-size: 11pt; font-style: italic; margin: 1mm 0 0; }
+
+/* Section headings: italic, unnumbered, regular weight. */
+h1, h2, h3 { font-weight: 400; font-style: italic; line-height: 1.3; break-after: avoid; text-align: left; }
+h1 { font-size: 13pt; margin: 6mm 0 2mm; }
+h2 { font-size: 11.5pt; margin: 4.5mm 0 1.5mm; }
+h3 { font-size: 10.5pt; margin: 3.5mm 0 1mm; }
+p { margin: 0; text-indent: 2em; orphans: 2; widows: 2; }
+h1 + p, h2 + p, h3 + p, header + p, blockquote + p, ul + p, ol + p, dl + p, div + p { text-indent: 0; }
+
+/* Lead paragraph after the title block. */
+div.lead { margin: 0 0 5mm; padding: 0 6mm; font-size: 10pt; }
+div.lead p { text-indent: 0; }
+
+/* Thesis: set off by indentation and italics, no box. */
+div.thesis { margin: 2mm 0 4mm; padding: 0 6mm; font-style: italic; }
+div.thesis p { text-indent: 0; }
+
+/* Definitions: a KaiTi label, then the definition, as in the author's thesis. */
+.term { font-family: var(--label); }
+.sc { font-variant: small-caps; letter-spacing: 0.04em; }
+dl { margin: 2mm 0 3mm; }
+dt { font-weight: 700; display: inline; }
+dt::after { content: ": "; }
+dd { display: inline; margin: 0; }
+dd::after { content: ""; display: block; margin-bottom: 1.2mm; }
+
+ol, ul { margin: 1.5mm 0 2.5mm; padding-left: 6mm; }
+li { margin: 0 0 1mm; }
+li > p { text-indent: 0; }
+ol.example { list-style: none; padding-left: 8mm; }
+ol.example > li { position: relative; }
+ol.example > li::before { content: "(" counter(list-item) ")"; position: absolute; left: -8mm; width: 7mm; text-align: right; }
+
+/* Quotations: indented on both sides, a size smaller; Chinese in FangSong. */
+blockquote { margin: 2.5mm 8mm 3mm; padding: 0; font-family: var(--quote); font-size: 9.5pt; line-height: 1.5; border: none; color: var(--ink); }
+blockquote p { text-indent: 0; margin: 0 0 1mm; }
+
+table { border-collapse: collapse; width: 100%; margin: 2mm 0 3mm; font-size: 9.5pt; break-inside: avoid; }
+th { font-weight: 400; font-style: italic; border-top: 0.6pt solid var(--ink); border-bottom: 0.4pt solid var(--ink); text-align: left; padding: 1mm 2mm; }
+td { padding: 1mm 2mm; vertical-align: top; }
+tr:last-child td { border-bottom: 0.6pt solid var(--ink); }
+
+strong { font-weight: 700; }
+em { font-style: italic; }
+code { font-size: 9pt; }
+.label { font-style: italic; }
+.open { font-style: italic; color: var(--muted); }
+
+/* Endnotes. */
+section.footnotes { margin-top: 6mm; font-size: 8.5pt; line-height: 1.45; }
+section.footnotes hr { border: none; border-top: 0.4pt solid var(--rule); width: 30%; margin: 0 0 2mm; }
+section.footnotes ol { padding-left: 5mm; }
+section.footnotes p { text-indent: 0; }
+a.footnote-ref { text-decoration: none; color: inherit; }
+a.footnote-back { display: none; }
+
+/* References: the list render-output.py appends under 参考文献. */
+h1#参考文献 { font-size: 12pt; break-before: auto; }
+h1#参考文献 + ul { font-size: 9.5pt; line-height: 1.45; padding-left: 0; list-style: none; text-align: left; }
+h1#参考文献 + ul > li { padding-left: 6mm; text-indent: -6mm; margin-bottom: 1.2mm; }
+
+.notes { display: none; }
+.nowrap { white-space: nowrap; }

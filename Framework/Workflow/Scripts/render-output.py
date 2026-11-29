@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -23,7 +24,9 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from fractions import Fraction
 from pathlib import Path
+from xml.sax.saxutils import unescape
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -33,8 +36,12 @@ CITATION_WITH_SPACE = re.compile(r"[ \t]*" + CITATION.pattern)
 LABEL_AFTER_STOP = re.compile(r"([。；！？])[ \t]*(（[^（）\n]+，[^（）\n]+）)")
 QUOTE_MARKS = "“”\"「」『』"
 ITEM_LINE = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+|\(@)")
-HANDOUT_CSS = "Shared/Format/handout.css"
-SLIDES_CSS = "Shared/Format/slides.css"
+FORMAT_DIR = "Shared/Format"
+DEFAULT_TEMPLATE = "default"
+# OCR in the extraction cache reads some logic symbols as Latin letters.
+OCR_EQUIVALENTS = str.maketrans({"⊃": "D", "≡": "="})
+# Slide and handout limits; a content file may override each in its header.
+LIMIT_DEFAULTS = {"max-items": 5, "max-item-length": 24, "max-quote-length": 40, "max-pages": 2}
 
 _BIBLIOGRAPHY_SCAN = None
 
@@ -109,6 +116,47 @@ def header_errors(meta: dict[str, str]) -> list[str]:
     if not meta.get("title"):
         errors.append("missing-title")
     return errors
+
+
+def header_limits(meta: dict[str, str]) -> dict[str, int]:
+    """Return the slide and handout limits, with header overrides applied."""
+    limits = dict(LIMIT_DEFAULTS)
+    for key in limits:
+        match = re.search(r"\d+", meta.get(key, ""))
+        if match:
+            limits[key] = int(match.group())
+    return limits
+
+
+def template_name(meta: dict[str, str], override: str | None = None) -> str:
+    return (override or meta.get("template") or DEFAULT_TEMPLATE).strip() or DEFAULT_TEMPLATE
+
+
+def template_errors(template: str, root: Path) -> list[str]:
+    """A named template must exist as a directory under Shared/Format."""
+    if template == DEFAULT_TEMPLATE or (root / FORMAT_DIR / template).is_dir():
+        return []
+    return [f"unknown-template:{template}"]
+
+
+def format_file(root: Path, template: str, name: str, warnings: list[str]) -> Path:
+    """Resolve a template file, falling back to the default set with a warning."""
+    base = root / FORMAT_DIR
+    if template != DEFAULT_TEMPLATE:
+        candidate = base / template / name
+        if candidate.is_file():
+            return candidate
+        warnings.append(f"template-file-missing:{template}/{name}")
+    return base / name
+
+
+def optional_format_file(root: Path, template: str, name: str) -> Path | None:
+    """An optional template file (Lua filter, script): the set's own, else the default set's."""
+    base = root / FORMAT_DIR
+    candidates = [base / name]
+    if template != DEFAULT_TEMPLATE:
+        candidates.insert(0, base / template / name)
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
 def parse_minutes(value: str | None) -> int | None:
@@ -202,7 +250,28 @@ def year_from_row(row: dict) -> str:
     return "n.d."
 
 
-def citation_label(row: dict, locator: str | None) -> str:
+def apa_author_label(cell: str) -> str:
+    """In-text APA author: one surname, ``A & B``, or ``A et al.``."""
+    label = author_label(cell)
+    return label[:-2] + " et al." if label.endswith(" 等") else label
+
+
+def apa_locator(locator: str) -> str:
+    locator = locator.strip()
+    if re.fullmatch(r"\d+", locator):
+        return f"p. {locator}"
+    if re.fullmatch(r"\d+\s*[-–]\s*\d+", locator):
+        return "pp. " + re.sub(r"\s*[-–]\s*", "–", locator)
+    return locator
+
+
+def citation_label(row: dict, locator: str | None, style: str = "default") -> str:
+    if style == "apa":
+        author = apa_author_label(row_cell(row, 1))
+        parts = [part for part in (author, year_from_row(row)) if part]
+        if locator:
+            parts.append(apa_locator(locator))
+        return "(" + ", ".join(parts) + ")"
     author = author_label(row_cell(row, 1))
     year = year_from_row(row)
     label = f"{author}，{year}" if author else year
@@ -215,6 +284,7 @@ def replace_citations(
     body: str,
     refs_keys: set[str],
     index_rows: dict[str, dict],
+    style: str = "default",
 ) -> tuple[str, list[str], list[str]]:
     """Replace ``[@KEY]`` citations with author-year labels.
 
@@ -237,8 +307,11 @@ def replace_citations(
         if key not in seen:
             seen.add(key)
             order.append(key)
-        return citation_label(row, locator)
+        return citation_label(row, locator, style)
 
+    if style == "apa":
+        # An APA label is half-width and keeps the author's spacing.
+        return CITATION.sub(substitute, body), errors, order
     # A full-width label needs no space before it: “偏见 [@KEY]” becomes “偏见（作者，年份）”.
     body = CITATION_WITH_SPACE.sub(substitute, body)
     # Chinese style puts the citation before the sentence's closing mark: “纠正。（作者，年份）” → “纠正（作者，年份）。”
@@ -252,20 +325,53 @@ def extract_title(cell: str) -> str:
     return match.group(1).strip() if match else cell.strip()
 
 
-def build_references(keys: list[str], index_rows: dict[str, dict]) -> str:
+def apa_author_list(cell: str) -> str:
+    """``Dretske, Fred I.`` becomes ``Dretske, F. I.``; several authors join with ``&``."""
+    names: list[str] = []
+    for part in (part.strip() for part in re.split(r"[&;]", cell)):
+        part = re.sub(r"\s*\(.*?\)", "", part).strip()
+        part = re.sub(r"\s+et\s+al\.?$", "", part, flags=re.IGNORECASE).strip()
+        if not part:
+            continue
+        surname, _, given = part.partition(",")
+        initials = " ".join(f"{word[0]}." for word in re.split(r"[\s.]+", given) if word[:1].isalpha())
+        names.append(f"{surname.strip()}, {initials}" if initials else surname.strip())
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + ", & " + names[-1]
+
+
+def apa_reference(row: dict) -> str:
+    """Best-effort APA entry from the INDEX row; a journal venue is parsed when present."""
+    cell = row_cell(row, 2)
+    title = extract_title(cell).rstrip(". ")
+    entry = f"{apa_author_list(row_cell(row, 1))} ({year_from_row(row)}). "
+    venue = re.search(r"\(([^()]+?)\s+(\d+)\((\d+)\)[^)]*?(\d+\s*[–-]\s*\d+)", cell)
+    if venue:
+        journal, volume, issue, pages = venue.groups()
+        pages = re.sub(r"\s*[-–]\s*", "–", pages)
+        return entry + f"{title}. *{journal.strip()}*, *{volume}*({issue}), {pages}."
+    return entry + f"*{title}*."
+
+
+def build_references(keys: list[str], index_rows: dict[str, dict], style: str = "default") -> str:
     lines = ["# 参考文献", ""]
     for key in keys:
         row = index_rows[key]
+        if style == "apa":
+            lines.append(f"- {apa_reference(row)}")
+            continue
         author = row_cell(row, 1).rstrip(". ")
         title = extract_title(row_cell(row, 2)).rstrip(". ")
         lines.append(f"- {author}. {year_from_row(row)}. {title}.")
     return "\n".join(lines)
 
 
-def append_references(body: str, keys: list[str], index_rows: dict[str, dict]) -> str:
+def append_references(body: str, keys: list[str], index_rows: dict[str, dict],
+                      style: str = "default") -> str:
     if not keys:
         return body
-    section = build_references(keys, index_rows)
+    section = build_references(keys, index_rows, style)
     return body.rstrip() + "\n\n" + section + "\n"
 
 
@@ -274,11 +380,12 @@ def preprocess_body(
     body: str,
     refs_keys: set[str],
     index_rows: dict[str, dict],
+    style: str = "default",
 ) -> tuple[str, list[str], list[str]]:
     """Rewrite citations and, for handouts only, append the reference list."""
-    body, errors, order = replace_citations(body, refs_keys, index_rows)
+    body, errors, order = replace_citations(body, refs_keys, index_rows, style)
     if kind == "handout":
-        body = append_references(body, order, index_rows)
+        body = append_references(body, order, index_rows, style)
     return body, errors, order
 
 
@@ -286,7 +393,7 @@ def preprocess_body(
 # Quotations
 # ---------------------------------------------------------------------------
 
-TRAILING_PAREN_CITATION = re.compile(r"（[^）]*，[^）]*）\s*$")
+TRAILING_PAREN_CITATION = re.compile(r"(?:（[^）]*，[^）]*）|\([^()]*,\s*\d{4}[^()]*\))\s*$")
 TRAILING_RAW_CITATION = re.compile(r"\[@[^\]]*\]\s*$")
 TRAILING_RAW_KEY = re.compile(r"\[@([A-Z0-9][A-Z0-9-]*)(?:,[^\]]*)?\]\s*$")
 
@@ -308,7 +415,11 @@ def drop_trailing_citation(text: str) -> str:
 
 
 def quotation_matches(query: str, source: str) -> bool:
-    return bool(query) and (query in source or query in remove_whitespace(source))
+    if not query:
+        return False
+    compact = remove_whitespace(source)
+    return any(candidate in source or candidate in compact
+               for candidate in {query, query.translate(OCR_EQUIVALENTS)})
 
 
 def blocks_text_span(path: Path) -> list[str]:
@@ -472,19 +583,21 @@ def analyze_slide(lines: list[str]) -> dict:
     return {"items": items, "quotes": quotes, "has_notes": has_notes}
 
 
-def analyze_slides(body: str, minutes: int | None) -> tuple[list[str], dict]:
+def analyze_slides(body: str, minutes: int | None,
+                   limits: dict[str, int] | None = None) -> tuple[list[str], dict]:
     """Return slide warnings and metrics."""
+    limits = limits or LIMIT_DEFAULTS
     warnings: list[str] = []
     slides = split_slides(body)
     for number, lines in enumerate(slides, start=1):
         data = analyze_slide(lines)
-        if len(data["items"]) > 5:
+        if len(data["items"]) > limits["max-items"]:
             warnings.append(f"too-many-items:{number}")
         for text in data["items"]:
-            if item_length(text) > 24:
+            if item_length(text) > limits["max-item-length"]:
                 warnings.append(f"long-item:{number}:{text[:15]}")
         for quote in data["quotes"]:
-            if han_count(quote) > 40:
+            if han_count(quote) > limits["max-quote-length"]:
                 warnings.append(f"quote-on-slide:{number}")
         if 1 < number < len(slides) and not data["has_notes"]:
             warnings.append(f"no-notes:{number}")
@@ -606,12 +719,16 @@ def assemble_markdown(header: str, body: str) -> str:
 
 
 def render_html(pandoc: Path, kind: str, markdown_path: Path, html_path: Path,
-                root: Path, errors: list[str]) -> bool:
-    css = root / (SLIDES_CSS if kind == "slides" else HANDOUT_CSS)
+                css: Path, errors: list[str], lua: Path | None = None,
+                after_body: Path | None = None) -> bool:
     arguments = ["-f", "markdown", "--quiet", "-t", "html5", "-s",
                  "--embed-resources", "--css", css, "-M", "lang=zh-CN"]
     if kind == "slides":
         arguments.append("--section-divs")
+    if lua:
+        arguments += ["--lua-filter", lua]
+    if after_body:
+        arguments += ["--include-after-body", after_body]
     arguments += ["-o", html_path, markdown_path]
     return run_pandoc(pandoc, arguments, errors)
 
@@ -638,31 +755,206 @@ def print_pdf(browser: Path, html_path: Path, pdf_path: Path,
 
 def render_document(fmt: str, kind: str, header: str, body: str, output_path: Path,
                     root: Path, pandoc: Path, browser: Path | None,
-                    errors: list[str], warnings: list[str]) -> bool:
+                    errors: list[str], warnings: list[str],
+                    template: str = DEFAULT_TEMPLATE) -> bool:
     """Render the content to ``fmt``; returns True when the output exists."""
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         markdown_path = directory / "content.md"
         markdown_path.write_text(assemble_markdown(header, body), encoding="utf-8")
+        lua = optional_format_file(root, template, f"{kind}.lua")
 
         if fmt in ("html", "pdf"):
             html_path = output_path if fmt == "html" else directory / "content.html"
-            if not render_html(pandoc, kind, markdown_path, html_path, root, errors):
+            css = format_file(root, template, f"{kind}.css", warnings)
+            script = optional_format_file(root, template, f"{kind}.js")
+            after_body = None
+            if script:
+                after_body = directory / "script.html"
+                after_body.write_text("<script>\n" + script.read_text(encoding="utf-8")
+                                      + "\n</script>\n", encoding="utf-8")
+            if not render_html(pandoc, kind, markdown_path, html_path, css, errors,
+                               lua, after_body):
                 return False
             if fmt == "html":
                 return True
             return print_pdf(browser, html_path, output_path, directory / "profile", errors)
 
-        reference = root / f"Shared/Format/reference.{fmt}"
+        reference = format_file(root, template, f"reference.{fmt}", warnings)
         arguments = ["-f", "markdown", "--quiet", "-t", fmt]
         if fmt == "pptx":
             arguments.append("--slide-level=1")
+        if lua:
+            arguments += ["--lua-filter", lua]
         if reference.is_file():
             arguments += ["--reference-doc", reference]
         else:
             warnings.append(f"reference-{fmt}-missing")
         arguments += ["-o", output_path, markdown_path]
-        return run_pandoc(pandoc, arguments, errors)
+        if not run_pandoc(pandoc, arguments, errors):
+            return False
+        if fmt == "pptx":
+            fit_pptx_text(Path(output_path), warnings)
+        return True
+
+
+# ---------------------------------------------------------------------------
+# pptx autofit
+# ---------------------------------------------------------------------------
+
+EMU_PER_POINT = 12700
+# PowerPoint's autofit font scales, in thousandths of a percent.
+AUTOFIT_SCALES = (100000, 92500, 85000, 77500, 70000, 62500, 55000, 47500, 40000)
+AUTOFIT_CROWDED = 70000   # a slide shrunk below this is reported as crowded
+LINE_HEIGHT_EM = 1.2      # single line spacing as a multiple of the font size
+WRAP_SLACK = 0.93         # share of each line that wrapped text fills on average
+
+
+def glyph_em(char: str) -> float:
+    """Approximate advance width of one character, in em."""
+    if ord(char) >= 0x2E80:  # CJK ideographs, kana, full-width forms
+        return 1.0
+    if char == " ":
+        return 0.25
+    if char.isdigit():
+        return 0.5
+    if char.isupper():
+        return 0.65
+    if char in ".,:;'!|()[]\u2018\u2019\u201c\u201d":
+        return 0.3
+    return 0.46
+
+
+def placeholder_shape(xml: str, predicate) -> str | None:
+    for shape in re.findall(r"<p:sp>.*?</p:sp>", xml, re.S):
+        placeholder = re.search(r"<p:ph\b[^>]*>", shape)
+        if placeholder and predicate(placeholder.group(0)):
+            return shape
+    return None
+
+
+def body_metrics(master: str) -> dict | None:
+    """Body placeholder size (pt) and per-level text settings from a slide master."""
+    shape = placeholder_shape(master, lambda ph: 'type="body"' in ph)
+    style = re.search(r"<p:bodyStyle>(.*?)</p:bodyStyle>", master, re.S)
+    ext = re.search(r'<a:ext cx="(\d+)" cy="(\d+)"', shape or "")
+    if not (shape and style and ext):
+        return None
+    body_pr = re.search(r"<a:bodyPr\b[^>]*>", shape)
+
+    def inset(name: str, default: int) -> int:
+        match = re.search(rf'{name}="(\d+)"', body_pr.group(0)) if body_pr else None
+        return int(match.group(1)) if match else default
+
+    levels = []
+    for number in range(1, 10):
+        level = re.search(rf"<a:lvl{number}pPr\b([^>]*)>(.*?)</a:lvl{number}pPr>", style.group(1), re.S)
+        if not level:
+            break
+        attributes, inner = level.groups()
+        margin = re.search(r'marL="(-?\d+)"', attributes)
+        size = re.search(r'<a:defRPr\b[^>]*\bsz="(\d+)"', inner)
+        line = re.search(r'<a:lnSpc><a:spcPct val="(\d+)"', inner)
+        before_points = re.search(r'<a:spcBef><a:spcPts val="(\d+)"', inner)
+        before_percent = re.search(r'<a:spcBef><a:spcPct val="(\d+)"', inner)
+        levels.append({
+            "margin": int(margin.group(1)) / EMU_PER_POINT if margin else 0.0,
+            "size": int(size.group(1)) / 100 if size else 18.0,
+            "line": int(line.group(1)) / 100000 if line else 1.0,
+            "before_points": int(before_points.group(1)) / 100 if before_points else None,
+            "before_lines": int(before_percent.group(1)) / 100000 if before_percent else 0.0,
+        })
+    if not levels:
+        return None
+    return {
+        "width": (int(ext.group(1)) - inset("lIns", 91440) - inset("rIns", 91440)) / EMU_PER_POINT,
+        "height": (int(ext.group(2)) - inset("tIns", 45720) - inset("bIns", 45720)) / EMU_PER_POINT,
+        "levels": levels,
+    }
+
+
+def slide_paragraphs(shape: str) -> list[tuple[int, float | None, float | None, str]]:
+    """(level, left margin in pt, explicit size in pt, text) for each paragraph of a shape."""
+    paragraphs = []
+    for paragraph in re.findall(r"<a:p>(.*?)</a:p>", shape, re.S):
+        properties = re.search(r"<a:pPr\b[^>]*>", paragraph)
+        properties = properties.group(0) if properties else ""
+        level = re.search(r'lvl="(\d+)"', properties)
+        margin = re.search(r'marL="(\d+)"', properties)
+        size = re.search(r'<a:rPr\b[^>]*\bsz="(\d+)"', paragraph)
+        text = unescape("".join(re.findall(r"<a:t>(.*?)</a:t>", paragraph, re.S)),
+                        {"&quot;": '"', "&apos;": "'"})
+        paragraphs.append((int(level.group(1)) if level else 0,
+                           int(margin.group(1)) / EMU_PER_POINT if margin else None,
+                           int(size.group(1)) / 100 if size else None, text))
+    return paragraphs
+
+
+def body_height(paragraphs: list, metrics: dict, scale: float) -> float:
+    """Estimated height in pt of the paragraphs set at ``scale`` of their size."""
+    total = 0.0
+    for index, (level, margin, size, text) in enumerate(paragraphs):
+        spec = metrics["levels"][min(level, len(metrics["levels"]) - 1)]
+        size = (size or spec["size"]) * scale
+        width = max(metrics["width"] - (spec["margin"] if margin is None else margin), size)
+        lines = max(1, math.ceil(sum(glyph_em(char) for char in text) * size / (width * WRAP_SLACK)))
+        total += lines * size * LINE_HEIGHT_EM * spec["line"]
+        if index:
+            before = spec["before_points"]
+            total += before if before is not None else spec["before_lines"] * size * LINE_HEIGHT_EM
+    return total
+
+
+def autofit_scale(paragraphs: list, metrics: dict) -> int:
+    for scale in AUTOFIT_SCALES:
+        if body_height(paragraphs, metrics, scale / 100000) <= metrics["height"]:
+            return scale
+    return AUTOFIT_SCALES[-1]
+
+
+def fit_pptx_text(path: Path, warnings: list[str]) -> None:
+    """Store an autofit font scale on each overflowing Title and Content slide.
+
+    PowerPoint shrinks text on overflow only when the text is edited; it opens a file at
+    the stored scale, so a fresh Pandoc file would show overflowing text at full size.
+    The scale here is an estimate from character widths; PowerPoint refines it on edit."""
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        master = next((name for name in names
+                       if re.fullmatch(r"ppt/slideMasters/slideMaster\d+\.xml", name)), None)
+        metrics = body_metrics(archive.read(master).decode("utf-8")) if master else None
+        if metrics is None:
+            return
+        patches: dict[str, bytes] = {}
+        for name in names:
+            number = re.fullmatch(r"ppt/slides/slide(\d+)\.xml", name)
+            rels = f"ppt/slides/_rels/slide{number.group(1)}.xml.rels" if number else ""
+            if not number or rels not in names:
+                continue
+            layout = re.search(r'Target="\.\./slideLayouts/(slideLayout\d+\.xml)"',
+                               archive.read(rels).decode("utf-8"))
+            layout_xml = (archive.read(f"ppt/slideLayouts/{layout.group(1)}").decode("utf-8")
+                          if layout else "")
+            if '<p:cSld name="Title and Content">' not in layout_xml:
+                continue
+            slide = archive.read(name).decode("utf-8")
+            shape = placeholder_shape(slide, lambda ph: 'idx="1"' in ph)
+            if not shape or "<a:normAutofit" in shape:
+                continue
+            scale = autofit_scale(slide_paragraphs(shape), metrics)
+            if scale == AUTOFIT_SCALES[0]:
+                continue
+            fitted = re.sub(r"<a:bodyPr\s*/>",
+                            f'<a:bodyPr><a:normAutofit fontScale="{scale}" /></a:bodyPr>',
+                            shape, count=1)
+            patches[name] = slide.replace(shape, fitted, 1).encode("utf-8")
+            if scale < AUTOFIT_CROWDED:
+                warnings.append(f"slide-crowded:{number.group(1)}:{scale / 1000:g}%")
+    if patches:
+        temporary = path.with_name(path.name + ".tmp")
+        rewrite_zip(path, temporary, {member: (lambda _data, new=new: new)
+                                      for member, new in patches.items()})
+        temporary.replace(path)
 
 
 # ---------------------------------------------------------------------------
@@ -671,22 +963,156 @@ def render_document(fmt: str, kind: str, header: str, body: str, output_path: Pa
 
 PTX_THEME = "ppt/theme/theme1.xml"
 DOCX_STYLES = "word/styles.xml"
-DOCX_RFONTS = ('<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" '
-               'w:cs="Times New Roman" w:eastAsia="SimSun" />')
+# Fonts and accent colour for each template set's Pandoc reference files.
+REFERENCE_THEMES = {
+    "default": {"pptx_latin": "Microsoft YaHei", "pptx_ea": "Microsoft YaHei", "accent": "1F3A5F",
+                "docx_latin": "Times New Roman", "docx_ea": "SimSun"},
+    "serif": {"pptx_latin": "Garamond", "pptx_ea": "SimSun", "accent": "000000",
+              "docx_latin": "Palatino Linotype", "docx_ea": "SimSun", "pptx_layout": "office"},
+}
+
+# PowerPoint's default Office theme layout, which the author's own decks use: a 13.333 x 7.5 in
+# slide, a left-aligned 44pt title, 28/24/20pt body text with bullets at every level.
+OFFICE_SLIDE_SIZE = (12192000, 6858000)
+OFFICE_SCALE = Fraction(12192000, 9144000)  # from Pandoc's 10 in wide default
+OFFICE_MASTER_BOXES = {
+    "title": (838200, 365125, 10515600, 1325563),
+    "body": (838200, 1825625, 10515600, 4351338),
+    "dt": (838200, 6356350, 2743200, 365125),
+    "ftr": (4038600, 6356350, 4114800, 365125),
+    "sldNum": (8610600, 6356350, 2743200, 365125),
+}
+OFFICE_TITLE_SLIDE_BOXES = {
+    "ctrTitle": (1524000, 1122363, 9144000, 2387600),
+    "subTitle": (1524000, 3602038, 9144000, 1655762),
+}
+OFFICE_BODY_LEVELS = ((228600, 2800), (685800, 2400), (1143000, 2000), (1600200, 1800),
+                      (2057400, 1800), (2514600, 1800), (2971800, 1800), (3429000, 1800),
+                      (3886200, 1800))
+OFFICE_PARAGRAPH = 'defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"'
 
 
-def patch_pptx_theme(data: bytes) -> bytes:
+def office_run(size: int, major: bool = False) -> str:
+    kind = "mj" if major else "mn"
+    return (f'<a:defRPr sz="{size}" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>'
+            f'<a:latin typeface="+{kind}-lt"/><a:ea typeface="+{kind}-ea"/>'
+            f'<a:cs typeface="+{kind}-cs"/></a:defRPr>')
+
+
+def office_text_styles() -> tuple[str, str]:
+    title = (f'<p:titleStyle><a:lvl1pPr algn="l" {OFFICE_PARAGRAPH}>'
+             '<a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:spcBef><a:spcPct val="0"/></a:spcBef>'
+             f'<a:buNone/>{office_run(4400, major=True)}</a:lvl1pPr></p:titleStyle>')
+    levels = []
+    for number, (margin, size) in enumerate(OFFICE_BODY_LEVELS, start=1):
+        before = 1000 if number == 1 else 500
+        levels.append(
+            f'<a:lvl{number}pPr marL="{margin}" indent="-228600" algn="l" {OFFICE_PARAGRAPH}>'
+            f'<a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:spcBef><a:spcPts val="{before}"/></a:spcBef>'
+            '<a:buFont typeface="Arial" panose="020B0604020202020204" pitchFamily="34" charset="0"/>'
+            f'<a:buChar char="\u2022"/>{office_run(size)}</a:lvl{number}pPr>')
+    return title, "<p:bodyStyle>" + "".join(levels) + "</p:bodyStyle>"
+
+
+def scale_drawing(xml: str, factor: Fraction = OFFICE_SCALE) -> str:
+    """Scale positions, sizes, indents, and font sizes, e.g. from a 10 in to a 13.333 in slide."""
+    def scaled(value: str) -> int:
+        return round(int(value) * factor)
+
+    def scale_box(match: re.Match) -> str:
+        return re.sub(r'\b(x|y|cx|cy)="(-?\d+)"',
+                      lambda m: f'{m.group(1)}="{scaled(m.group(2))}"', match.group(0))
+
+    xml = re.sub(r"<a:(?:off|ext|chOff|chExt)\b[^>]*/>", scale_box, xml)
+    xml = re.sub(r'\b(marL|indent|defTabSz)="(-?\d+)"',
+                 lambda m: f'{m.group(1)}="{scaled(m.group(2))}"', xml)
+    return re.sub(r'\bsz="(\d+)"', lambda m: f'sz="{round(int(m.group(1)) * factor / 100) * 100}"', xml)
+
+
+def place_placeholders(xml: str, boxes: dict) -> str:
+    """Move and resize the placeholders whose type is a key of ``boxes``."""
+    def place(match: re.Match) -> str:
+        shape = match.group(0)
+        kind = re.search(r'<p:ph\b[^>]*\btype="(\w+)"', shape)
+        if not kind or kind.group(1) not in boxes:
+            return shape
+        x, y, cx, cy = boxes[kind.group(1)]
+        shape = re.sub(r'<a:off x="-?\d+" y="-?\d+"\s*/>', f'<a:off x="{x}" y="{y}"/>', shape, count=1)
+        return re.sub(r'<a:ext cx="\d+" cy="\d+"\s*/>', f'<a:ext cx="{cx}" cy="{cy}"/>', shape, count=1)
+    return re.sub(r"<p:sp>.*?</p:sp>", place, xml, flags=re.S)
+
+
+def office_presentation(xml: str) -> str:
+    cx, cy = OFFICE_SLIDE_SIZE
+    xml = scale_drawing(xml)
+    return re.sub(r"<p:sldSz\b[^>]*/>", f'<p:sldSz cx="{cx}" cy="{cy}"/>', xml, count=1)
+
+
+def office_master(xml: str) -> str:
+    title, body = office_text_styles()
+    xml = place_placeholders(scale_drawing(xml), OFFICE_MASTER_BOXES)
+    xml = re.sub(r"<p:titleStyle>.*?</p:titleStyle>", lambda _m: title, xml, count=1, flags=re.S)
+    return re.sub(r"<p:bodyStyle>.*?</p:bodyStyle>", lambda _m: body, xml, count=1, flags=re.S)
+
+
+def office_layout(xml: str) -> str:
+    xml = scale_drawing(xml)
+    if '<p:cSld name="Title Slide">' not in xml:
+        return xml
+    xml = place_placeholders(xml, OFFICE_TITLE_SLIDE_BOXES)
+
+    def title_slide(match: re.Match) -> str:
+        shape = match.group(0)
+        if '<p:ph type="ctrTitle"' in shape:
+            shape = re.sub(r"<a:bodyPr\s*/>", '<a:bodyPr anchor="b"/>', shape, count=1)
+            return re.sub(r"<a:lstStyle\s*/>", '<a:lstStyle><a:lvl1pPr algn="ctr">'
+                          '<a:defRPr sz="6000"/></a:lvl1pPr></a:lstStyle>', shape, count=1)
+        if '<p:ph type="subTitle"' in shape:
+            return re.sub(r"<a:lvl1pPr\b.*?</a:lvl1pPr>",
+                          lambda m: re.sub(r"<a:defRPr(?![^>]*\bsz=)", '<a:defRPr sz="2400"',
+                                           m.group(0), count=1),
+                          shape, count=1, flags=re.S)
+        return shape
+    return re.sub(r"<p:sp>.*?</p:sp>", title_slide, xml, flags=re.S)
+
+
+def text_patcher(function):
+    return lambda data: function(data.decode("utf-8")).encode("utf-8")
+
+
+def pptx_reference_patchers(names: list[str], theme: dict) -> dict:
+    patchers = {PTX_THEME: lambda data: patch_pptx_theme(data, theme)}
+    if theme.get("pptx_layout") == "office":
+        patchers["ppt/presentation.xml"] = text_patcher(office_presentation)
+        for name in names:
+            if re.fullmatch(r"ppt/slideMasters/slideMaster\d+\.xml", name):
+                patchers[name] = text_patcher(office_master)
+            elif re.fullmatch(r"ppt/slideLayouts/slideLayout\d+\.xml", name):
+                patchers[name] = text_patcher(office_layout)
+    return patchers
+
+
+def docx_rfonts(theme: dict) -> str:
+    latin, east = theme["docx_latin"], theme["docx_ea"]
+    return (f'<w:rFonts w:ascii="{latin}" w:hAnsi="{latin}" '
+            f'w:cs="{latin}" w:eastAsia="{east}" />')
+
+
+def patch_pptx_theme(data: bytes, theme: dict | None = None) -> bytes:
+    theme = theme or REFERENCE_THEMES["default"]
     text = data.decode("utf-8")
+    faces = {"latin": theme["pptx_latin"], "ea": theme["pptx_ea"]}
 
     def set_fonts(block: str) -> str:
-        for tag in ("latin", "ea"):
+        for tag, face in faces.items():
             block = re.sub(rf'(<a:{tag}\b[^>]*?typeface=")[^"]*(")',
-                           rf"\g<1>Microsoft YaHei\g<2>", block, count=1)
+                           lambda match: match.group(1) + face + match.group(2), block, count=1)
         return block
 
     def set_color(block: str) -> str:
         return re.sub(r'(<a:srgbClr\b[^>]*?val=")[^"]*(")',
-                      r"\g<1>1F3A5F\g<2>", block, count=1)
+                      lambda match: match.group(1) + theme["accent"] + match.group(2),
+                      block, count=1)
 
     text = re.sub(r"<a:majorFont>.*?</a:majorFont>", lambda m: set_fonts(m.group(0)),
                   text, flags=re.S)
@@ -698,27 +1124,32 @@ def patch_pptx_theme(data: bytes) -> bytes:
     return text.encode("utf-8")
 
 
-def patch_docx_styles(data: bytes) -> bytes:
+def patch_docx_styles(data: bytes, theme: dict | None = None) -> bytes:
+    theme = theme or REFERENCE_THEMES["default"]
     text = data.decode("utf-8")
     defaults = re.search(r"<w:docDefaults>.*?</w:docDefaults>", text, re.S)
     if defaults:
         block = re.sub(r"<w:rFonts\b[^>]*/>|<w:rFonts\b[^>]*>.*?</w:rFonts>",
-                       DOCX_RFONTS, defaults.group(0), count=1, flags=re.S)
+                       docx_rfonts(theme), defaults.group(0), count=1, flags=re.S)
         text = text[:defaults.start()] + block + text[defaults.end():]
     return text.encode("utf-8")
 
 
-def rewrite_zip(source: Path, target: Path, member: str, patcher) -> None:
-    """Copy a zip entry by entry, patching one member and keeping order."""
+def rewrite_zip(source: Path, target: Path, patchers: dict) -> None:
+    """Copy a zip entry by entry, patching the members named in ``patchers`` and keeping order."""
     with zipfile.ZipFile(source) as source_zip, zipfile.ZipFile(target, "w") as target_zip:
         for info in source_zip.infolist():
             data = source_zip.read(info.filename)
-            if info.filename == member:
-                data = patcher(data)
+            if info.filename in patchers:
+                data = patchers[info.filename](data)
             target_zip.writestr(info, data)
 
 
-def make_reference(out_dir: Path, pandoc: Path) -> list[Path] | None:
+def make_reference(out_dir: Path, pandoc: Path, template: str = DEFAULT_TEMPLATE) -> list[Path] | None:
+    theme = REFERENCE_THEMES.get(template)
+    if theme is None:
+        print(f"no reference theme for template: {template}", file=sys.stderr)
+        return None
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
     with tempfile.TemporaryDirectory() as temp:
@@ -733,9 +1164,12 @@ def make_reference(out_dir: Path, pandoc: Path) -> list[Path] | None:
                       file=sys.stderr)
                 return None
             target = out_dir / f"reference.{name}"
-            member = PTX_THEME if name == "pptx" else DOCX_STYLES
-            patcher = patch_pptx_theme if name == "pptx" else patch_docx_styles
-            rewrite_zip(raw, target, member, patcher)
+            if name == "pptx":
+                with zipfile.ZipFile(raw) as archive:
+                    patchers = pptx_reference_patchers(archive.namelist(), theme)
+            else:
+                patchers = {DOCX_STYLES: lambda data: patch_docx_styles(data, theme)}
+            rewrite_zip(raw, target, patchers)
             paths.append(target)
     return paths
 
@@ -784,6 +1218,10 @@ def command_check(args, root: Path) -> int:
     meta, _header, body = split_header(content.read_text(encoding="utf-8"))
     kind = meta.get("kind")
     errors = header_errors(meta)
+    template = template_name(meta, args.template)
+    errors += template_errors(template, root)
+    style = meta.get("citations", "default").strip().lower()
+    limits = header_limits(meta)
 
     refs_keys = load_refs_keys(args.refs or find_refs(content, root))
     index_rows = load_index_rows(args.index or root / "Private/Bibliography/INDEX.md")
@@ -791,11 +1229,11 @@ def command_check(args, root: Path) -> int:
     warnings = list(quote_warnings)
 
     metrics = citation_metrics(body)
-    body, citation_errors, _ = preprocess_body(kind, body, refs_keys, index_rows)
+    body, citation_errors, _ = preprocess_body(kind, body, refs_keys, index_rows, style)
     errors += citation_errors
 
     if kind == "slides":
-        slide_warnings, slide_metrics = analyze_slides(body, parse_minutes(meta.get("minutes")))
+        slide_warnings, slide_metrics = analyze_slides(body, parse_minutes(meta.get("minutes")), limits)
         warnings += slide_warnings
         metrics.update(slide_metrics)
 
@@ -823,30 +1261,34 @@ def command_render(args, root: Path) -> int:
             return 2
 
     errors = header_errors(meta)
+    template = template_name(meta, args.template)
+    errors += template_errors(template, root)
+    style = meta.get("citations", "default").strip().lower()
+    limits = header_limits(meta)
     refs_keys = load_refs_keys(args.refs or find_refs(content, root))
     index_rows = load_index_rows(args.index or root / "Private/Bibliography/INDEX.md")
     quotations, quote_warnings = collect_quotations(body, index_rows, args.quote_source, root)
     warnings = list(quote_warnings)
 
     metrics = citation_metrics(body)
-    body, citation_errors, _ = preprocess_body(kind, body, refs_keys, index_rows)
+    body, citation_errors, _ = preprocess_body(kind, body, refs_keys, index_rows, style)
     errors += citation_errors
 
     if kind == "slides":
-        slide_warnings, slide_metrics = analyze_slides(body, parse_minutes(meta.get("minutes")))
+        slide_warnings, slide_metrics = analyze_slides(body, parse_minutes(meta.get("minutes")), limits)
         warnings += slide_warnings
         metrics.update(slide_metrics)
 
     output = args.out or content.with_suffix(f".{fmt}")
     rendered = False
-    if kind in ("handout", "slides"):
+    if kind in ("handout", "slides") and not template_errors(template, root):
         rendered = render_document(fmt, kind, header, body, output, root, pandoc, browser,
-                                   errors, warnings)
+                                   errors, warnings, template)
 
     if fmt == "pdf" and kind == "handout":
         pages = count_pages(output) if rendered else None
         metrics["pages"] = pages
-        if pages and pages > 2:
+        if pages and pages > limits["max-pages"]:
             warnings.append(f"handout-pages:{pages}")
 
     report = build_report(content, kind, fmt, str(output) if rendered else None,
@@ -873,6 +1315,8 @@ def main(argv: list[str] | None = None) -> int:
         subparser.add_argument("--index", type=Path)
         subparser.add_argument("--quote-source", action="extend", nargs="+", type=Path,
                                default=[], metavar="FILE")
+        subparser.add_argument("--template",
+                               help="template set under Shared/Format; overrides the header")
 
     render = subparsers.add_parser("render", help="render a content file")
     add_content_arguments(render)
@@ -884,6 +1328,8 @@ def main(argv: list[str] | None = None) -> int:
 
     reference = subparsers.add_parser("make-reference", help="create patched Pandoc reference files")
     reference.add_argument("--out-dir", type=Path)
+    reference.add_argument("--template", default=DEFAULT_TEMPLATE,
+                           help="theme to apply; output defaults to that template's directory")
 
     args = parser.parse_args(argv)
     root = find_root() or Path.cwd()
@@ -897,7 +1343,10 @@ def main(argv: list[str] | None = None) -> int:
     if pandoc is None:
         print("pandoc not found: install it or set PANDOC", file=sys.stderr)
         return 2
-    paths = make_reference(args.out_dir or root / "Shared/Format", pandoc)
+    default_dir = root / FORMAT_DIR
+    if args.template != DEFAULT_TEMPLATE:
+        default_dir = default_dir / args.template
+    paths = make_reference(args.out_dir or default_dir, pandoc, args.template)
     if paths is None:
         return 2
     for path in paths:
