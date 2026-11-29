@@ -6,7 +6,9 @@
       "Bash(zotero-cli *)",
       "Bash(zotero-mcp *)",
       "Bash(python Framework/Workflow/Scripts/content-doctor.py)",
-      "WebSearch"
+      "WebSearch",
+      "Bash(py Framework/Workflow/Scripts/bibliography-scan.py --json)",
+      "Bash(py -c \"import json;m=json.load\\(open\\('Framework/Workflow/manifest.json',encoding='utf-8'\\)\\);print\\(json.dumps\\(m.get\\('methods',{}\\).get\\('summarize'\\),ensure_ascii=False,indent=1\\)\\)\")"
     ]
   }
 }

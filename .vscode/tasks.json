@@ -1,0 +1,24 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "打开阅读页（自动保存批注）",
+      "detail": "先在编辑器里打开 Private/Bibliography/Reader/{篇目}/ 下的任一文件，再运行本任务",
+      "type": "process",
+      "command": "py",
+      "args": [
+        "-3",
+        "${workspaceFolder}/Framework/Workflow/Scripts/reader-serve.py",
+        "${fileDirnameBasename}"
+      ],
+      "options": { "env": { "PYTHONIOENCODING": "utf-8" } },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "reader-serve",
+        "pattern": { "regexp": "^__never__$" },
+        "background": { "activeBegin": true, "beginsPattern": "^__never__$", "endsPattern": "^reader: " }
+      },
+      "presentation": { "reveal": "silent", "panel": "dedicated" }
+    }
+  ]
+}
