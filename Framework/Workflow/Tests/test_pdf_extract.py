@@ -858,6 +858,53 @@ class PdfExtractTests(unittest.TestCase):
             any(unit["layout"]["pdf_pages"] == [2] for unit in units)
         )
 
+    def test_blocks_force_ocr_uses_ocr_lines_over_text_layer(self) -> None:
+        pdf = self.fixture(
+            pages=[[text_box("Native text layer.", y=600)]]
+        )
+        extract_dir = self.temp / "force-extract"
+        out = self.temp / "force-out"
+        self.write_ocr(
+            extract_dir,
+            [
+                self.ocr_record(
+                    pdf,
+                    1,
+                    [("OCR replacement text.", [72, 700, 300, 714])],
+                )
+            ],
+        )
+        with mock.patch.object(
+            EXTRACT, "default_out_dir", return_value=extract_dir
+        ):
+            self.json_main(
+                "blocks", pdf, "--key", "FORCE", "--out", out, "--ocr"
+            )
+        units = [
+            json.loads(line)
+            for line in (out / "blocks.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertTrue(any(unit["layout"].get("ocr") for unit in units))
+        joined = " ".join(unit["text_span"] for unit in units)
+        self.assertIn("OCR replacement text", joined)
+        self.assertNotIn("Native text layer", joined)
+
+    def test_blocks_ocr_requires_records_for_every_page(self) -> None:
+        pdf = self.fixture(pages=[[text_box("Native text layer.", y=600)]])
+        empty = self.temp / "empty-extract"
+        empty.mkdir()
+        with mock.patch.object(
+            EXTRACT, "default_out_dir", return_value=empty
+        ):
+            code, _stdout, stderr = self.run_main(
+                "blocks", pdf, "--key", "NOOCR",
+                "--out", self.temp / "noocr-out", "--ocr",
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("--ocr needs an OCR record", stderr)
+
     def test_blocks_cache_invalidated_when_ocr_is_added(self) -> None:
         pdf = self.fixture(
             pages=[[text_box("First page text.")], []]

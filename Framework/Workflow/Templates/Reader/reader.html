@@ -322,7 +322,7 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
     return JSON.stringify({ "@context": COLL, type: "AnnotationCollection", source: m.key, items: userNotes });
   }
   function sendNotes(keepalive) {
-    return fetch("/api/notes", {
+    return fetch("api/notes", {
       method: "PUT",
       headers: { "Content-Type": "application/json", "X-Phil-Reader": "1", "If-Match": etag == null ? "" : etag },
       body: notesBody(),
@@ -445,7 +445,9 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
   function rebuildUser() {
     document.querySelectorAll(".uh").forEach(s => s.replaceWith(...s.childNodes));
     document.querySelectorAll(".zh").forEach(z => z.normalize());
-    layer.querySelectorAll(".note.user").forEach(c => c.remove());
+    // Narrow layouts move user cards into .para, outside the margin layer;
+    // clear every copy or each rebuild leaves a stale duplicate behind.
+    document.querySelectorAll(".note.user").forEach(c => c.remove());
     for (const a of userNotes) {
       const root = document.querySelector(`[id="${CSS.escape(a.target.source)}"] > .zh`);
       if (!root) continue;
@@ -673,11 +675,11 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
   addEventListener("resize", () => requestAnimationFrame(layout));
   document.fonts && document.fonts.ready.then(layout);
 
-  // ---- server mode: notes live in user-notes.json through GET/PUT /api/notes ----
+  // ---- server mode: notes live in user-notes.json through GET/PUT api/notes ----
   async function initServer() {
     if (!(location.protocol === "http:" || location.protocol === "https:")) return;
     let res;
-    try { res = await fetch("/api/notes", { cache: "no-store" }); } catch { return; }
+    try { res = await fetch("api/notes", { cache: "no-store" }); } catch { return; }
     if (!res.ok) return;
     let payload;
     try { payload = await res.json(); } catch { return; }

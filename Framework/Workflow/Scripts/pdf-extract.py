@@ -659,11 +659,14 @@ def extract_page_layouts(
     labels: list[str],
     pm: dict[str, Any],
     ocr_records: dict[int, dict[str, Any]] | None = None,
+    force_ocr: bool = False,
 ) -> list[PageInfo]:
     """Extract the requested 1-based pages in ascending document order.
 
     A page whose pdfminer text is too sparse uses its OCR lines as boxes when
-    ``ocr_records`` holds a usable record for it.
+    ``ocr_records`` holds a usable record for it. ``force_ocr`` uses the OCR
+    lines for every page that has a record, for PDFs whose text layer is
+    ordered incoherently.
     """
     ordered = sorted(numbers)
     layouts = pm["extract_pages"](
@@ -680,7 +683,9 @@ def extract_page_layouts(
         ]
         used_ocr = False
         record = ocr_records.get(number) if ocr_records else None
-        if record is not None and non_space_characters(boxes) < MIN_TEXT_CHARACTERS:
+        if record is not None and (
+            force_ocr or non_space_characters(boxes) < MIN_TEXT_CHARACTERS
+        ):
             ocr_boxes = boxes_from_ocr_lines(record)
             if ocr_boxes:
                 boxes = ocr_boxes
@@ -1093,6 +1098,7 @@ def analyze_pages(
     pm: dict[str, Any],
     ocr_dir: Path | None = None,
     source_sha256: str | None = None,
+    force_ocr: bool = False,
 ) -> tuple[list[PageInfo], list[list[Block]]]:
     """Extract pages, apply running-head removal, and build page blocks.
 
@@ -1108,7 +1114,7 @@ def analyze_pages(
         default_ocr_path(pdf_path, ocr_dir), source_sha256
     )
     pages = extract_page_layouts(
-        pdf_path, sorted(context), labels, pm, ocr_records
+        pdf_path, sorted(context), labels, pm, ocr_records, force_ocr=force_ocr
     )
     mark_running_headers(pages)
     infer_printed_labels(pages, labels)
@@ -1785,7 +1791,19 @@ def command_blocks(args: argparse.Namespace, pm: dict[str, Any]) -> int:
     count, labels = page_count_and_labels(path, pm)
     numbers = parse_page_spec(args.pages, count)
     source_sha256 = sha256_file(path)
-    version = f"{EXTRACTION_VERSION}+pdfminer-{pm['pdfminer'].__version__}"
+    if args.ocr:
+        records = load_ocr_records(default_ocr_path(path), source_sha256)
+        missing = [number for number in numbers if number not in records]
+        if missing:
+            raise ValueError(
+                "--ocr needs an OCR record for every selected page; missing: "
+                + ", ".join(str(number) for number in missing)
+                + f"\nrun: py -3 {Path(__file__).name} ocr \"{path}\" "
+                f"--pages {','.join(str(number) for number in numbers)}"
+            )
+        version = f"{EXTRACTION_VERSION}+ocr-{OCR_VERSION}"
+    else:
+        version = f"{EXTRACTION_VERSION}+pdfminer-{pm['pdfminer'].__version__}"
 
     # Check the cache before extracting: a hit must cost only a hash. The OCR
     # file is part of the key, so running `ocr` later invalidates stale units.
@@ -1817,7 +1835,8 @@ def command_blocks(args: argparse.Namespace, pm: dict[str, Any]) -> int:
             return 0
 
     pages, page_blocks = analyze_pages(
-        path, numbers, labels, pm, source_sha256=source_sha256
+        path, numbers, labels, pm, source_sha256=source_sha256,
+        force_ocr=args.ocr,
     )
     merged = merge_across_pages(page_blocks)
     flat = [block for blocks in merged for block in blocks]
@@ -1882,6 +1901,8 @@ def build_parser() -> argparse.ArgumentParser:
     blocks.add_argument("--key", required=True)
     blocks.add_argument("--pages")
     blocks.add_argument("--out")
+    blocks.add_argument("--ocr", action="store_true",
+                       help="build units from OCR lines for every page")
     blocks.add_argument("--force", action="store_true")
     blocks.set_defaults(handler=command_blocks)
 

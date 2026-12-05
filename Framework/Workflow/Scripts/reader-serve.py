@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Serve a reader page locally and save annotations straight into user-notes.json.
+"""Serve reader pages locally and save annotations straight into user-notes.json.
 
-``reader-serve.py STEM`` binds ``127.0.0.1`` only, rebuilds the page on each
-``GET /``, and lets the page read and write its annotations through a small
-JSON API:
+``reader-serve.py STEM [STEM ...]`` (or ``--all``) binds ``127.0.0.1`` only,
+rebuilds a page on each page request, and lets each page read and write its
+annotations through a small JSON API:
 
-* ``GET  /api/notes`` -> ``{"etag": <sha256 of the file bytes or "">, "items": [...]}``
-* ``PUT  /api/notes`` -> stores the AnnotationCollection the export button
+* ``GET  /STEM/api/notes`` -> ``{"etag": <sha256 of the file bytes or "">, "items": [...]}``
+* ``PUT  /STEM/api/notes`` -> stores the AnnotationCollection the export button
   produces, guarded by ``X-Phil-Reader``, ``Content-Type``, ``If-Match``.
 
-Only the Python standard library is required.
+Several stems share one port and are distinguished by path (``/STEM/``); with
+a single stem the page is also served at ``/`` and the legacy ``/api/notes``
+path keeps working. Only the Python standard library is required.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -130,12 +133,23 @@ def store_items(path: Path, items: list, source: str) -> str:
 # HTTP server
 # ---------------------------------------------------------------------------
 
+class ReaderSession:
+    """One served reader: its page, notes file, and rebuild lock."""
+
+    def __init__(self, stem: str, out_path: Path, notes_path: Path,
+                 build_lock: threading.Lock | None = None):
+        self.stem = stem
+        self.out_path = out_path
+        self.notes_path = notes_path
+        self.build_lock = build_lock or threading.Lock()
+
+
 class ReaderServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
     def __init__(self, address, root: Path, stem: str, reader_build, out_path: Path,
-                 notes_path: Path):
+                 notes_path: Path, sessions: dict[str, ReaderSession] | None = None):
         super().__init__(address, ReaderHandler)
         self.root = root
         self.stem = stem
@@ -143,6 +157,31 @@ class ReaderServer(ThreadingHTTPServer):
         self.out_path = out_path
         self.notes_path = notes_path
         self.build_lock = threading.Lock()
+        self.sessions = sessions or {
+            stem: ReaderSession(stem, out_path, notes_path, self.build_lock)
+        }
+
+    def sole_session(self) -> ReaderSession | None:
+        return next(iter(self.sessions.values())) if len(self.sessions) == 1 else None
+
+    def lookup(self, path: str) -> tuple[str | None, ReaderSession | None]:
+        """Resolve a URL path to (kind, session); kind is page, notes, or index."""
+        parts = [part for part in path.split("/") if part]
+        if not parts:
+            sole = self.sole_session()
+            return ("page", sole) if sole is not None else ("index", None)
+        if parts == ["api", "notes"]:
+            sole = self.sole_session()
+            return ("notes", sole) if sole is not None else (None, None)
+        session = self.sessions.get(parts[0])
+        if session is None:
+            return (None, None)
+        rest = parts[1:]
+        if not rest:
+            return ("page", session)
+        if rest == ["api", "notes"]:
+            return ("notes", session)
+        return (None, None)
 
 
 class ReaderHandler(BaseHTTPRequestHandler):
@@ -212,13 +251,37 @@ class ReaderHandler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._json(403, {"error": "unexpected Host header"})
         path = urlsplit(self.path).path
-        if path == "/api/notes":
-            notes = self.server.notes_path
+        kind, session = self.server.lookup(path)
+        if kind == "notes" and session is not None:
+            notes = session.notes_path
             return self._json(200, {"etag": etag_of(notes),
                                     "items": load_items(notes, self.server.reader_build)})
-        if path == "/":
-            return self._serve_page()
+        if kind == "index":
+            return self._serve_index()
+        if kind == "page" and session is not None:
+            if path == f"/{session.stem}":
+                return self._redirect(f"/{session.stem}/")
+            return self._serve_page(session)
         return self._json(404, {"error": "not found"})
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _serve_index(self) -> None:
+        items = "".join(
+            f'<li><a href="/{stem}/">{stem}</a></li>'
+            for stem in sorted(self.server.sessions)
+        )
+        body = (
+            "<!doctype html><meta charset=\"utf-8\">"
+            "<title>阅读页</title>"
+            "<h1>阅读页</h1><ul>" + items + "</ul>"
+        ).encode("utf-8")
+        self._send(200, body, "text/html; charset=utf-8")
 
     def do_OPTIONS(self) -> None:
         if not self._host_ok():
@@ -232,7 +295,8 @@ class ReaderHandler(BaseHTTPRequestHandler):
         if not self._origin_ok():
             self._drain(length)
             return self._json(403, {"error": "unexpected Origin header"}, close=True)
-        if urlsplit(self.path).path != "/api/notes":
+        kind, session = self.server.lookup(urlsplit(self.path).path)
+        if kind != "notes" or session is None:
             self._drain(length)
             return self._json(404, {"error": "not found"}, close=True)
         if self.headers.get(READER_HEADER) != "1":
@@ -260,7 +324,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
         if error:
             return self._json(400, {"error": error})
 
-        notes = self.server.notes_path
+        notes = session.notes_path
         current = etag_of(notes)
         if_match = self.headers.get("If-Match")
         if if_match is None:
@@ -271,7 +335,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
 
         source = payload.get("source")
         if not isinstance(source, str) or not source:
-            source = self.server.stem
+            source = session.stem
         try:
             new_etag = store_items(notes, items, source)
         except OSError as exc:
@@ -281,20 +345,20 @@ class ReaderHandler(BaseHTTPRequestHandler):
         self._json(200, {"etag": new_etag})
 
     # -- page --------------------------------------------------------------
-    def _serve_page(self) -> None:
+    def _serve_page(self, session: ReaderSession) -> None:
         server = self.server
         try:
-            with server.build_lock:
-                report, html = server.reader_build.build(server.root, server.stem,
-                                                         server.out_path)
+            with session.build_lock:
+                report, html = server.reader_build.build(server.root, session.stem,
+                                                         session.out_path)
                 if html is None:
                     raise RuntimeError("; ".join(report.get("errors") or ["build failed"]))
-                server.out_path.write_text(html, encoding="utf-8")
+                session.out_path.write_text(html, encoding="utf-8")
             body = html.encode("utf-8")
         except Exception as exc:  # noqa: BLE001 - fall back to the last build
             print(f"reader rebuild failed: {exc}", file=sys.stderr)
             try:
-                body = server.out_path.read_bytes()
+                body = session.out_path.read_bytes()
             except OSError:
                 return self._json(500, {"error": "no reader page available"})
         self._send(200, body, "text/html; charset=utf-8")
@@ -308,14 +372,31 @@ DEFAULT_PORT_START = 8411
 DEFAULT_PORT_TRIES = 10
 
 
+def port_in_use(port: int) -> bool:
+    """Whether a local server already answers on ``port``.
+
+    Windows honours SO_REUSEADDR by letting a second server bind a port that
+    is already listening, so ``make(port)`` alone cannot detect a live reader
+    on 8411; probe with a connection first.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.2)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
 def open_server(forced_port: int | None, make, ports=None):
     """Bind through ``make(port)``; a forced port is exact, else try each candidate."""
     if forced_port is not None:
+        if port_in_use(forced_port):
+            raise OSError(f"port {forced_port} is already in use")
         return make(forced_port)
     candidates = list(ports if ports is not None else
                       range(DEFAULT_PORT_START, DEFAULT_PORT_START + DEFAULT_PORT_TRIES))
     last_error: OSError | None = None
     for port in candidates:
+        if port_in_use(port):
+            last_error = OSError(f"port {port} is already in use")
+            continue
         try:
             return make(port)
         except OSError as exc:
@@ -331,8 +412,11 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     parser = argparse.ArgumentParser(
-        description="Serve a reader page and save annotations to user-notes.json.")
-    parser.add_argument("stem", help="bibliography stem, e.g. Author_2018_Title")
+        description="Serve reader pages and save annotations to user-notes.json.")
+    parser.add_argument("stems", nargs="*",
+                        help="bibliography stem(s), e.g. Author_2018_Title")
+    parser.add_argument("--all", action="store_true",
+                        help="serve every directory under Private/Bibliography/Reader")
     parser.add_argument("--root", type=Path, help="repository root")
     parser.add_argument("--port", type=int, default=None,
                         help="port to bind (default: first free of 8411-8420)")
@@ -340,22 +424,36 @@ def main(argv: list[str] | None = None) -> int:
                         help="do not open the page in a browser")
     args = parser.parse_args(argv)
 
-    error = validate_stem(args.stem)
-    if error:
-        print(f"invalid stem: {error}", file=sys.stderr)
-        return 2
-
     reader_build = load_reader_build()
     root = (args.root or reader_build.find_root(SCRIPT_DIR) or Path.cwd()).resolve()
-    reader_dir = root / "Private/Bibliography/Reader" / args.stem
-    if not reader_dir.is_dir():
-        print(f"reader directory not found: {reader_dir}", file=sys.stderr)
+    reader_root = root / "Private/Bibliography/Reader"
+    if args.all:
+        stems = sorted(path.name for path in reader_root.iterdir() if path.is_dir()) \
+            if reader_root.is_dir() else []
+    else:
+        stems = args.stems
+    if not stems:
+        print("no reader stems: pass one or more STEM arguments, or --all",
+              file=sys.stderr)
         return 2
 
-    out_path = reader_dir / "reader.html"
-    notes_path = reader_dir / "user-notes.json"
-    make = lambda port: ReaderServer(("127.0.0.1", port), root, args.stem, reader_build,
-                                     out_path, notes_path)
+    sessions: dict[str, ReaderSession] = {}
+    for stem in stems:
+        error = validate_stem(stem)
+        if error:
+            print(f"invalid stem {stem!r}: {error}", file=sys.stderr)
+            return 2
+        reader_dir = reader_root / stem
+        if not reader_dir.is_dir():
+            print(f"reader directory not found: {reader_dir}", file=sys.stderr)
+            return 2
+        sessions[stem] = ReaderSession(stem, reader_dir / "reader.html",
+                                       reader_dir / "user-notes.json")
+
+    first = next(iter(sessions.values()))
+    make = lambda port: ReaderServer(("127.0.0.1", port), root, first.stem, reader_build,
+                                     first.out_path, first.notes_path,
+                                     sessions=sessions)
     try:
         server = open_server(args.port, make)
     except OSError as exc:
@@ -364,6 +462,9 @@ def main(argv: list[str] | None = None) -> int:
 
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"reader: {url}", flush=True)
+    if len(sessions) > 1:
+        for stem in sorted(sessions):
+            print(f"  {url}{stem}/", flush=True)
     if not args.no_browser:
         webbrowser.open(url)
     try:

@@ -68,6 +68,8 @@ section.level1 > h1 {
 section.level1 > .body {
   box-sizing: border-box; position: absolute; left: var(--left); top: 1.9965in;
   width: var(--width); height: 4.7587in; padding: var(--inset); overflow: hidden;
+  /* Avoid a last line of one or two characters. */
+  text-wrap: pretty;
 }
 
 /* Bullets: "•" at every level, hanging 0.25in; level 1 at 28pt with 10pt before,

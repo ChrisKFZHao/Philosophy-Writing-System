@@ -316,6 +316,23 @@ class IntegrationTests(unittest.TestCase):
             self.assertGreaterEqual(len(slides), 1)
             self.assertGreaterEqual(len(notes), 1)
 
+    def test_slides_image_relative_to_content(self):
+        """Pandoc runs on a temporary copy; images beside the content file must still load."""
+        import base64
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+            "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            content, refs, index = self.fixture(directory, "slides")
+            (content.parent / "figure.png").write_bytes(png)
+            content.write_text(self.slides() + "\n# 图\n\n![](figure.png)\n", encoding="utf-8")
+            completed = run_cli("render", content, "--to", "pptx", "--refs", refs, "--index", index)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            with zipfile.ZipFile(content.with_suffix(".pptx")) as archive:
+                media = [name for name in archive.namelist() if name.startswith("ppt/media/")]
+            self.assertTrue(media)
+
     @unittest.skipUnless(
         os.environ.get("PHIL_TEST_BROWSER") == "1" and BROWSER,
         "set PHIL_TEST_BROWSER=1 to exercise the browser",
@@ -539,6 +556,33 @@ class SerifSlideFilterTests(unittest.TestCase):
         markdown = "# S\n\n[(x)(Fx ⊃ Gx)]{.nowrap}\n"
         self.assertIn(" ", self.run_filter(markdown, "plain"))
         self.assertNotIn(" ", self.run_filter(markdown, "html"))
+
+    def test_nowrap_formula_glues_adjacent_parentheses_outside_html(self):
+        markdown = "# S\n\n[(x)(Kx ⊃ Gx)]{.nowrap}\n"
+        self.assertIn("(x)⁠(Kx", self.run_filter(markdown, "plain"))
+
+    def test_citation_stays_on_one_line_in_both_outputs(self):
+        markdown = '# S\n\n- "Quoted." (Dretske, 1977, p. 252)\n'
+        for to in ("plain", "html"):
+            out = self.run_filter(markdown, to).replace("&nbsp;", " ")
+            self.assertIn("(Dretske, 1977, p. 252)", out)
+
+    def test_parentheses_without_a_year_are_left_alone(self):
+        out = self.run_filter("# S\n\n(have been and will be) and (1977).\n", "plain")
+        self.assertIn("(have been and will be)", out)
+        self.assertNotIn(" ", out)
+
+    def test_numeric_range_does_not_break_at_the_dash(self):
+        out = self.run_filter("# S\n\n44(2), 248–268.\n", "html")
+        self.assertIn("248⁠–⁠268", out)
+
+    def test_chinese_paragraph_glues_its_last_four_characters_outside_html(self):
+        markdown = "# S\n\n- 高确证度、广泛接受、预测用途。\n- 失败：\n"
+        plain = self.run_filter(markdown, "plain")
+        self.assertIn("预测⁠用⁠途⁠。", plain)
+        self.assertIn("失败：", plain.replace("⁠", ""))
+        self.assertNotIn("⁠", self.run_filter(markdown, "html"))
+
 
 
 if __name__ == "__main__":

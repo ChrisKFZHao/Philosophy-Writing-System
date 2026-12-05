@@ -19,8 +19,8 @@
 
 `serif/` 的幻灯片：
 - `reference.pptx` 由 `make-reference --template serif` 生成：页面 13.33 × 7.5 英寸，占位符位置和文字样式取 Office 主题的值（内容页标题 44 磅左对齐，正文 28/24/20 磅，各级都用“•”，行距 90%；首页标题 60 磅居中），主题字体 Garamond 加宋体。
-- `slides.lua` 把块引用排成普通条目（引文前后的引号和出处照原文），并让 `[公式]{.nowrap}` 在 pptx 里不断行。
-- `slides.css` 按同样的尺寸排 PDF，`slides.js` 在文字放不下时逐级缩小字号，与 PowerPoint 的自动缩小一致。
+- `slides.lua` 把块引用排成普通条目（引文前后的引号和出处照原文），并让 `[公式]{.nowrap}` 在 pptx 里不断行。括注出处（如 (Dretske, 1977, p. 252)）和页码区间（如 248–268）在两种格式里都不拆行。
+- `slides.css` 按同样的尺寸排 PDF，`slides.js` 在文字放不下时逐级缩小字号，与 PowerPoint 的自动缩小一致。PDF 里段末尽量不留单字（`text-wrap: pretty`）；pptx 没有对应的控制，由 PowerPoint 自己断行。
 - 字体：Office 自带 Garamond。没有装 Office 的电脑，PDF 依次退到 EB Garamond（开源复刻，本机已为当前用户安装）、Palatino；pptx 只认主题里写的 Garamond。
 
 新建一组时：建子目录，放入样式表；运行 `render-output.py make-reference --template <组名>` 生成 pptx 和 docx 参考文件。字体和强调色写在脚本的 `REFERENCE_THEMES` 里。

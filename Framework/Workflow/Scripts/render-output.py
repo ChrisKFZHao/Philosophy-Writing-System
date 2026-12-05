@@ -720,9 +720,12 @@ def assemble_markdown(header: str, body: str) -> str:
 
 def render_html(pandoc: Path, kind: str, markdown_path: Path, html_path: Path,
                 css: Path, errors: list[str], lua: Path | None = None,
-                after_body: Path | None = None) -> bool:
+                after_body: Path | None = None,
+                resource_dir: Path | None = None) -> bool:
     arguments = ["-f", "markdown", "--quiet", "-t", "html5", "-s",
                  "--embed-resources", "--css", css, "-M", "lang=zh-CN"]
+    if resource_dir:
+        arguments += ["--resource-path", resource_dir]
     if kind == "slides":
         arguments.append("--section-divs")
     if lua:
@@ -756,8 +759,14 @@ def print_pdf(browser: Path, html_path: Path, pdf_path: Path,
 def render_document(fmt: str, kind: str, header: str, body: str, output_path: Path,
                     root: Path, pandoc: Path, browser: Path | None,
                     errors: list[str], warnings: list[str],
-                    template: str = DEFAULT_TEMPLATE) -> bool:
-    """Render the content to ``fmt``; returns True when the output exists."""
+                    template: str = DEFAULT_TEMPLATE,
+                    resource_dir: Path | None = None) -> bool:
+    """Render the content to ``fmt``; returns True when the output exists.
+
+    The content is copied to a temporary directory before Pandoc runs, so
+    ``resource_dir`` (the content file's directory) is passed as the resource
+    path; images referenced relative to the content file are then found.
+    """
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         markdown_path = directory / "content.md"
@@ -774,7 +783,7 @@ def render_document(fmt: str, kind: str, header: str, body: str, output_path: Pa
                 after_body.write_text("<script>\n" + script.read_text(encoding="utf-8")
                                       + "\n</script>\n", encoding="utf-8")
             if not render_html(pandoc, kind, markdown_path, html_path, css, errors,
-                               lua, after_body):
+                               lua, after_body, resource_dir):
                 return False
             if fmt == "html":
                 return True
@@ -784,6 +793,8 @@ def render_document(fmt: str, kind: str, header: str, body: str, output_path: Pa
         arguments = ["-f", "markdown", "--quiet", "-t", fmt]
         if fmt == "pptx":
             arguments.append("--slide-level=1")
+        if resource_dir:
+            arguments += ["--resource-path", resource_dir]
         if lua:
             arguments += ["--lua-filter", lua]
         if reference.is_file():
@@ -1283,7 +1294,8 @@ def command_render(args, root: Path) -> int:
     rendered = False
     if kind in ("handout", "slides") and not template_errors(template, root):
         rendered = render_document(fmt, kind, header, body, output, root, pandoc, browser,
-                                   errors, warnings, template)
+                                   errors, warnings, template,
+                                   resource_dir=Path(content).resolve().parent)
 
     if fmt == "pdf" and kind == "handout":
         pages = count_pages(output) if rendered else None

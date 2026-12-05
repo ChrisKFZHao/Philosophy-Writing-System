@@ -191,6 +191,85 @@ class ReaderServeTests(unittest.TestCase):
         status, _, _ = self.request("OPTIONS", "/api/notes")
         self.assertEqual(status, 405)
 
+    def multi_server(self, second="Other_2020_Text"):
+        """Start a second server that serves two stems on one port."""
+        other = self.root / "Private/Bibliography/Reader" / second
+        other.mkdir(parents=True)
+        extract = self.root / "Private/Bibliography/Extract" / second
+        extract.mkdir(parents=True)
+        (extract / "blocks.jsonl").write_text(json.dumps(
+            {"unit_id": "u1", "text_span": "one", "unit_sha256": "hash",
+             "locator": {"kind": "page", "value": "1"},
+             "layout": {"kind": "body"}}) + "\n", encoding="utf-8")
+        (other / "translation.jsonl").write_text(json.dumps(
+            {"unit_id": "u1", "unit_sha256": "hash", "zh": "一",
+             "model": "m", "glossary": "g"}, ensure_ascii=False) + "\n",
+            encoding="utf-8")
+        sessions = {
+            STEM: SERVE.ReaderSession(STEM, self.out, self.notes),
+            second: SERVE.ReaderSession(second, other / "reader.html",
+                                        other / "user-notes.json"),
+        }
+        server = SERVE.ReaderServer(("127.0.0.1", 0), self.root, STEM, BUILD,
+                                    self.out, self.notes, sessions=sessions)
+        thread = threading.Thread(
+            target=lambda: server.serve_forever(poll_interval=0.02), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, second, other
+
+    def test_multi_stem_index_and_paths(self):
+        server, second, other = self.multi_server()
+        port = server.server_port
+
+        def get(path):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request("GET", path)
+                response = conn.getresponse()
+                return response.status, dict(response.getheaders()), response.read()
+            finally:
+                conn.close()
+
+        status, headers, body = get("/")
+        self.assertEqual(status, 200)
+        self.assertIn(STEM.encode(), body)
+        self.assertIn(second.encode(), body)
+        self.assertEqual(get(f"/{STEM}/")[0], 200)
+        status, headers, _ = get(f"/{STEM}")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers.get("Location"), f"/{STEM}/")
+        self.assertEqual(get(f"/{STEM}/api/notes")[0], 200)
+        self.assertEqual(get("/api/notes")[0], 404)
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("PUT", f"/{second}/api/notes",
+                         body=json.dumps(collection([anno()], source=second)),
+                         headers={"Content-Type": "application/json",
+                                  "X-Phil-Reader": "1", "If-Match": ""})
+            self.assertEqual(conn.getresponse().status, 200)
+        finally:
+            conn.close()
+        self.assertTrue((other / "user-notes.json").is_file())
+        self.assertFalse(self.notes.exists())
+
+    def test_template_uses_relative_notes_path(self):
+        template = (Path(__file__).resolve().parents[1]
+                    / "Templates/Reader/reader.html").read_text(encoding="utf-8")
+        self.assertIn('fetch("api/notes"', template)
+        self.assertNotIn('fetch("/api/notes"', template)
+
+    def test_template_clears_inline_user_cards_on_rebuild(self):
+        """Narrow layouts move cards into .para; a layer-only cleanup duplicates them."""
+        template = (Path(__file__).resolve().parents[1]
+                    / "Templates/Reader/reader.html").read_text(encoding="utf-8")
+        self.assertIn('document.querySelectorAll(".note.user").forEach(c => c.remove())',
+                      template)
+        self.assertNotIn('layer.querySelectorAll(".note.user")', template)
+
     def test_open_server_forced_port_is_exact(self):
         calls = []
 
@@ -200,6 +279,38 @@ class ReaderServeTests(unittest.TestCase):
 
         self.assertEqual(SERVE.open_server(9000, make), {"port": 9000})
         self.assertEqual(calls, [9000])
+
+    def test_port_in_use_sees_a_live_listener(self):
+        import socket
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        port = listener.getsockname()[1]
+        self.assertTrue(SERVE.port_in_use(port))
+        listener.close()
+        self.assertFalse(SERVE.port_in_use(port))
+
+    def test_open_server_skips_a_live_listener(self):
+        """A double bind succeeds on Windows; the probe must skip the port."""
+        import socket
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        busy = listener.getsockname()[1]
+        free = busy + 1 if busy < 65535 else busy - 1
+        calls = []
+
+        def make(port):
+            calls.append(port)
+            return {"port": port}
+
+        result = SERVE.open_server(None, make, ports=[busy, free])
+        self.assertEqual(result, {"port": free})
+        self.assertEqual(calls, [free])
 
     def test_open_server_falls_back_past_busy_ports(self):
         def make(port):

@@ -31,7 +31,7 @@ Options: `--project <topic>` for the project glossary, `--out <dir>` for a scrat
    - A `page-markers` error that survived the repair call must be fixed before the page is built: rerun that unit with `--force --from ID --to ID`.
    - A `glossary` error goes to the user with the unit. The source may legitimately use another sense (a quotation, or "angry" rendered 生气), so either rerun the unit or accept it.
    - Warnings are prompts for a human look. Never use them to justify silent edits.
-8. **Build the page.** Run `reader-build.py STEM`. For interactive annotation, tell the user to run `reader-serve.py STEM`, which writes `user-notes.json` beside the page.
+8. **Build the page.** Run `reader-build.py STEM`. For interactive annotation, tell the user to run `reader-serve.py STEM` (several stems, or `--all`, share one port with each page at `/STEM/`), which writes `user-notes.json` beside the page.
 
 ## Rule 2 boundary
 
