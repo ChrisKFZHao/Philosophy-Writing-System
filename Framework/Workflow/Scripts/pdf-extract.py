@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import difflib
 import hashlib
 import json
 import logging
@@ -96,7 +97,103 @@ TERMINAL_CHARS = set(".?!:;”\"')]")
 TERMINAL_CHARS |= set("。！？：；」』）】")
 # Han, kana, CJK punctuation, and full-width forms: no space at a line break.
 CJK_RE = re.compile("[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")
-HEADER_BAND = 0.10
+# Journal running heads often sit slightly below the first tenth of the page;
+# 0.15 covers the Arntzenius/Monist layout without reaching body text.
+HEADER_BAND = 0.15
+HEADER_SHORT_MAX = 100
+HEADER_FUZZY_RATIO = 0.78
+HEADER_FUZZY_MIN_LENGTH = 8
+# A same-page line merge considers these gaps normal leading, not paragraph space.
+SAME_PAGE_GAP_RATIO = 0.85
+SAME_PAGE_INDENT_RATIO = 0.8
+SAME_PAGE_SHORT_RATIO = 0.75
+# Extraction quality audit thresholds.
+AUDIT_SHORT_UNIT_CHARS = 150
+AUDIT_AVG_UNIT_CHARS = 150
+AUDIT_HYPHEN_SPLITS = 3
+AUDIT_HEADER_MAX_CHARS = 120
+AUDIT_TINY_ORPHAN_CHARS = 18
+AUDIT_FIGURE_LABEL_WINDOW = 8
+AUDIT_FIGURE_LABEL_MAX_CHARS = 12
+# Broken-equation detection scans short units only. A PDF text layer can split
+# a display formula into a run of fragments even when no (cid:NN) glyph appears;
+# OCR pages can likewise garble integral and limit signs.
+AUDIT_BROKEN_EQUATION_CHARS = 120
+MATH_FRAGMENT_TOKEN_RE = re.compile(
+    r":=|=|\\|\blim\b|[Δ∆]|∫|∂|→|➔|[~∼]|"
+    r"\bdx\s*\(|\bdt\b|[A-Za-z][′']|"
+    r"[A-Za-z0-9)]\s*[<>=≤≥≠]\s*[A-Za-z0-9(]"
+)
+BROKEN_EQUATION_EDGE_RE = re.compile(r"^(?::=|=|−)|(?::=|=|−)$")
+BROKEN_EQUATION_SIMPLE_RE = re.compile(
+    r"^(?:dt|d[a-zA-Z]?(?:\([^()]*\))?\s*dt)$"
+)
+BROKEN_EQUATION_LONE_TOKENS = frozenset(
+    {"dt", "dx", "lim", "∫", "∮", "∂", "∞"}
+)
+# OCR debris for difference quotients (``m - m``, ``t ~ to``), prime-marked
+# shards (``x' − x)``), and symbol shards with stray LaTeX backslashes.
+BROKEN_EQUATION_DEBRIS_PATTERNS = (
+    re.compile(
+        r"^(?:[A-Za-zΑ-Ωα-ω][A-Za-zΑ-Ωα-ω]?[′'’\"]?"
+        r"\s*[-−]\s*[A-Za-zΑ-Ωα-ω][A-Za-zΑ-Ωα-ω]?[′'’\"]?\)?"
+        r"\s*,?\s*)+$"
+    ),
+    re.compile(
+        r"^[A-Za-zΑ-Ωα-ω][′'’]?\s*[~∼]\s*[A-Za-z0-9]{1,3}$"
+    ),
+    re.compile(r"^[-−+]?\s*[A-Za-z0-9]*\s*\\\s*[<>=≤≥].*$"),
+)
+# Tiny isolated glyphs only count as broken equations when a math fragment is
+# directly adjacent, so ordinary prose punctuation is never swept in.
+ISOLATED_MATH_LITERALS = frozenset({"I", "l", "i", "1", "|"})
+ISOLATED_MATH_WINDOW = 2
+BROKEN_EQUATION_LIM_FRAGMENT_RE = re.compile(r"^lim\s+\S+\s*→\s*\S+$")
+BROKEN_EQUATION_LIM_RE = re.compile(r"\blim\b")
+BROKEN_EQUATION_ACCENT_RE = re.compile(r"[¯˙·¨ˆ~]\s*[A-Za-z(\[]")
+BROKEN_EQUATION_PROSE_RE = re.compile(
+    r"\b(?:the|this|that|these|those|and|but|for|with|from|into|about|would|"
+    r"could|should|which|where|when|then|than|also|such|only|must|have|has|"
+    r"had|not|are|was|were|its|their|there|because|although|between|through|"
+    r"against|under|after|before|is|of|to|in|as|by|on|at|be)\b",
+    re.IGNORECASE,
+)
+BROKEN_EQUATION_OCR_PATTERNS = (
+    re.compile(r"\b[JjfFIil1]\s*[a-zA-Z]\(t\)\s*dt\b"),
+    re.compile(
+        r"\b[JjfFIil1]\s*(?:\d\s*)?[A-Za-z]{0,3}\s*\([^)]*\)\s*dt\b"
+    ),
+    re.compile(r"(?i)\bX\s*pv\s*\("),
+    re.compile(r"(?i)\blim\s+[oO0]\s*[,.]\s*0\b"),
+    re.compile(r"[,;]\s*/\s*\w"),
+)
+
+# A database download cover page is boilerplate, not source text.  The strong
+# markers below occur only on the cover; the weaker terms URL also appears in
+# the footer of every downloaded article page and is therefore not sufficient
+# on its own.
+JSTOR_STRONG_MARKERS = (
+    "jstor is a not-for-profit service",
+    "your use of the jstor archive indicates",
+    "stable url: https://www.jstor.org/stable/",
+    "stable url: http://www.jstor.org/stable/",
+)
+JSTOR_WEAK_MARKERS = (
+    "about.jstor.org/terms",
+    "terms & conditions of use",
+    "terms and conditions of use",
+    "collaborating with jstor",
+    "digitize, preserve and extend access",
+)
+JSTOR_LEAK_MARKERS = JSTOR_STRONG_MARKERS + JSTOR_WEAK_MARKERS + (
+    "jstor archive",
+    "downloaded from",
+)
+
+FIGURE_MENTION_RE = re.compile(
+    r"\b(Figure|Fig\.?|Diagram)\s+(\d+[A-Za-z]?)\b", re.IGNORECASE
+)
+
 CONTEXT_PAGES = 8  # pages read to detect running heads when fewer are requested
 REPEAT_SHARE = 0.6
 MIN_REPEAT_PAGES = 3
@@ -182,6 +279,48 @@ def decode_pdf_text(value: Any) -> Any:
 def page_fingerprint(text: str) -> str:
     """Normalize running text so repeated headers compare equal across pages."""
     return DIGITS_RE.sub("#", collapse_ws(text))
+
+
+def header_fingerprint(text: str) -> str:
+    """Canonical running-head fingerprint: letters only, case-folded.
+
+    Digits, punctuation, spacing, and case are removed so that a head carrying
+    a folio and one without it compare equal, and OCR spacing drift such as
+    ``CA USAL`` does not defeat exact repetition.
+    """
+    normalized = unicodedata.normalize("NFKC", collapse_ws(text)).casefold()
+    return "".join(char for char in normalized if char.isalpha())
+
+
+def jstor_cover_text(text: str) -> bool:
+    """Whether text is a JSTOR/publisher database cover boilerplate page."""
+    lowered = collapse_ws(text).casefold()
+    if not lowered:
+        return False
+    if any(marker in lowered for marker in JSTOR_STRONG_MARKERS):
+        return True
+    weak_hits = sum(1 for marker in JSTOR_WEAK_MARKERS if marker in lowered)
+    return weak_hits >= 2
+
+
+def is_jstor_cover_page(page: "PageInfo") -> bool:
+    """Whether a page is a pure database terms/cover page."""
+    return jstor_cover_text(" ".join(box.text for box in page.boxes))
+
+
+def jstor_leak_text(text: str) -> bool:
+    """Whether one extracted unit carries JSTOR/publisher boilerplate."""
+    lowered = collapse_ws(text).casefold()
+    if "jstor" in lowered:
+        return True
+    if "terms & conditions of use" in lowered:
+        return True
+    return any(marker in lowered for marker in JSTOR_LEAK_MARKERS)
+
+
+def fuzzy_ratio(left: str, right: str) -> float:
+    """Similarity of two header fingerprints."""
+    return difflib.SequenceMatcher(None, left, right).ratio()
 
 
 def is_page_number(text: str) -> bool:
@@ -365,6 +504,7 @@ class Block:
     page_breaks: list[dict[str, Any]] = field(default_factory=list)
     margin_refs: list[str] = field(default_factory=list)
     ocr: bool = False
+    column: str = "full"
 
 
 @dataclass
@@ -712,6 +852,8 @@ def body_font_size(pages: list[PageInfo]) -> float:
     counts: dict[float, int] = {}
     for page in pages:
         for box in page.boxes:
+            if box.dropped:
+                continue
             for size, count in box.size_counts.items():
                 counts[size] = counts.get(size, 0) + count
     if not counts:
@@ -730,30 +872,97 @@ def _in_header_band(
     return top >= 1.0 - band or bottom <= band
 
 
+def _in_top_band(
+    box: BoxInfo, page: PageInfo, band: float = HEADER_BAND
+) -> bool:
+    height = page.y1 - page.y0
+    if height <= 0:
+        return False
+    return (box.y1 - page.y0) / height >= 1.0 - band
+
+
+def _header_candidate(box: BoxInfo, page: PageInfo) -> str:
+    """Return a short single-line running-head fingerprint, or ``""``."""
+    if box.line_count != 1 or not _in_top_band(box, page):
+        return ""
+    text = collapse_ws(box.text)
+    if not text or len(text) > HEADER_SHORT_MAX:
+        return ""
+    if is_page_number(text):
+        return ""
+    fingerprint = header_fingerprint(text)
+    if len(fingerprint) < HEADER_FUZZY_MIN_LENGTH:
+        return ""
+    return fingerprint
+
+
+def _cluster_similar(
+    items: list[tuple[str, int, BoxInfo]],
+    ratio: float = HEADER_FUZZY_RATIO,
+) -> list[list[tuple[str, int, BoxInfo]]]:
+    """Greedy single-link clusters of OCR-drifted header fingerprints."""
+    clusters: list[list[tuple[str, int, BoxInfo]]] = []
+    for item in items:
+        fingerprint = item[0]
+        for cluster in clusters:
+            if any(
+                len(other[0]) >= HEADER_FUZZY_MIN_LENGTH
+                and len(fingerprint) >= HEADER_FUZZY_MIN_LENGTH
+                and fuzzy_ratio(fingerprint, other[0]) >= ratio
+                for other in cluster
+            ):
+                cluster.append(item)
+                break
+        else:
+            clusters.append([item])
+    return clusters
+
+
+def _fuzzy_header_threshold(count: int) -> int:
+    """Slightly more permissive repeat threshold for fuzzy header clusters."""
+    return max(2, (3 * count + 4) // 5)
+
+
 def mark_running_headers(pages: list[PageInfo]) -> None:
     """Apply rule H: drop repeated running heads and page-number boxes.
 
     Journals and books often alternate heads (author on even pages, title on
     odd ones), so a head counts as repeated when it appears on REPEAT_SHARE of
-    all pages or of the pages of one parity. A dropped arabic page number is
-    kept as the page's printed number.
+    all pages or of the pages of one parity.  Short single-line heads are also
+    clustered fuzzily so OCR drift (``CA USAL``/``CAUSAL``) is still removed.
+    Database/publisher cover pages are dropped whole. A dropped arabic page
+    number is kept as the page's printed number.
     """
+    cover_pages: set[int] = set()
+    for page in pages:
+        if is_jstor_cover_page(page):
+            cover_pages.add(page.number)
+            for box in page.boxes:
+                box.dropped = True
+
+    active_pages = [page for page in pages if page.number not in cover_pages]
     hits: dict[str, int] = {}
     parity_hits: dict[int, dict[str, int]] = {0: {}, 1: {}}
     parity_pages = {0: 0, 1: 0}
-    for page in pages:
+    candidates: list[tuple[str, int, BoxInfo]] = []
+    for page in active_pages:
         parity = page.number % 2
         parity_pages[parity] += 1
         seen: set[str] = set()
         for box in page.boxes:
+            fingerprint = _header_candidate(box, page)
+            if fingerprint:
+                candidates.append((fingerprint, page.number, box))
             if not _in_header_band(box, page):
                 continue
-            fingerprint = page_fingerprint(box.text)
-            if fingerprint:
-                seen.add(fingerprint)
+            band_fingerprint = header_fingerprint(box.text)
+            if band_fingerprint:
+                seen.add(band_fingerprint)
         for fingerprint in seen:
             hits[fingerprint] = hits.get(fingerprint, 0) + 1
-            parity_hits[parity][fingerprint] = parity_hits[parity].get(fingerprint, 0) + 1
+            parity_hits[parity][fingerprint] = (
+                parity_hits[parity].get(fingerprint, 0) + 1
+            )
 
     def threshold(count: int) -> int:
         # ceil(0.6 * count), computed with integers to stay deterministic.
@@ -765,7 +974,33 @@ def mark_running_headers(pages: list[PageInfo]) -> None:
             limit = threshold(parity_pages[parity])
             repeated |= {key for key, count in parity_hits[parity].items() if count >= limit}
 
+    # Fuzzy clusters are judged both across all pages and within one parity,
+    # so alternating even/odd heads with OCR spelling drift still repeat.
+    dropped_candidates: set[int] = set()
+    scopes: list[tuple[list[tuple[str, int, BoxInfo]], int]] = []
+    scopes.append((candidates, len(active_pages)))
+    for parity in (0, 1):
+        if parity_pages[parity] >= 2:
+            scopes.append(
+                (
+                    [item for item in candidates if item[1] % 2 == parity],
+                    parity_pages[parity],
+                )
+            )
+    for scoped, count in scopes:
+        if count < 2:
+            continue
+        limit = _fuzzy_header_threshold(count)
+        for cluster in _cluster_similar(scoped):
+            cluster_pages = {item[1] for item in cluster}
+            if len(cluster_pages) < 2 or len(cluster_pages) < limit:
+                continue
+            for item in cluster:
+                dropped_candidates.add(id(item[2]))
+
     for page in pages:
+        if page.number in cover_pages:
+            continue
         for box in page.boxes:
             numbered = is_page_number(box.text)
             folio_like = page.ocr and looks_like_page_label(
@@ -782,9 +1017,9 @@ def mark_running_headers(pages: list[PageInfo]) -> None:
                 box.dropped = True
             if not _in_header_band(box, page, band):
                 continue
-            fingerprint = page_fingerprint(box.text)
+            fingerprint = header_fingerprint(box.text)
             repeats = len(pages) >= MIN_REPEAT_PAGES and fingerprint in repeated
-            if numbered or repeats:
+            if numbered or repeats or id(box) in dropped_candidates:
                 box.dropped = True
             digits = collapse_ws(box.text).strip("-–— ")
             if numbered and digits.isdigit():
@@ -814,13 +1049,53 @@ def infer_printed_labels(pages: list[PageInfo], labels: list[str]) -> None:
             page.label = str(page.number + offset)
 
 
-def classify_box(box: BoxInfo, body_size: float, page_mid: float) -> str:
+def _starts_lowercase(text: str) -> bool:
+    """Whether the first cased alphabetic character is lowercase."""
+    for char in text:
+        if char.isalpha():
+            return char.islower()
+        if char.isdigit():
+            return False
+    return False
+
+
+def _false_heading(box: BoxInfo, previous_text: str = "") -> bool:
+    """Debounce rule: a single OCR line is almost never a heading.
+
+    A one-line box that starts lowercase, ends with a line-break hyphen, or
+    immediately continues a previous line without terminal punctuation is a
+    body fragment even when its font size looks heading-like.
+    """
+    text = collapse_ws(box.text)
+    if not text:
+        return True
+    # A lowercase or hyphenated first line is never a heading, even when the
+    # text layer folded a continuation paragraph into a multi-line box.
+    if _starts_lowercase(text):
+        return True
+    if text.endswith("-"):
+        return True
+    if box.line_count > 1:
+        return False
+    return bool(previous_text) and not ends_terminal(previous_text)
+
+
+def classify_box(
+    box: BoxInfo,
+    body_size: float,
+    page_mid: float,
+    previous_text: str = "",
+) -> str:
     """Apply rule K to a single box."""
     if box.dominant_size <= body_size - 1.0 and box.y1 < page_mid:
         return "footnote"
     if box.dominant_size >= body_size + 1.0:
+        if _false_heading(box, previous_text):
+            return "body"
         return "heading"
     if len(collapse_ws(box.text)) <= 120 and box.all_bold:
+        if _false_heading(box, previous_text):
+            return "body"
         return "heading"
     return "body"
 
@@ -873,6 +1148,116 @@ def column_edges(
 
 def _order_key(box: BoxInfo) -> tuple[float, float]:
     return (-box.y1, box.x0)
+
+
+def _merge_same_page_blocks(
+    left: Block, right: Block
+) -> Block:
+    """Join two same-page line blocks into one paragraph-like block."""
+    text, _offset = join_texts(left.text, right.text)
+    return Block(
+        kind="body",
+        text=text,
+        x0=min(left.x0, right.x0),
+        y0=right.y0,
+        x1=right.x1,
+        y1=left.y1,
+        pdf_pages=left.pdf_pages,
+        labels=left.labels,
+        page_breaks=left.page_breaks,
+        margin_refs=left.margin_refs + right.margin_refs,
+        ocr=left.ocr or right.ocr,
+        column=left.column,
+    )
+
+
+def merge_same_page_lines(blocks: list[Block], body_size: float) -> list[Block]:
+    """Merge adjacent single-page body fragments that are one printed paragraph.
+
+    Two body blocks merge only when they sit in the same column, the vertical
+    gap is normal leading rather than paragraph spacing, the second line is not
+    visibly indented as a new paragraph, and either the first line is not an
+    obviously short terminal line or the two form a hyphenated/unfinished
+    sentence continuation.  Footnote, heading and blockquote blocks never
+    merge because their kind is not ``body``.
+    """
+    if not blocks or body_size <= 0:
+        return list(blocks)
+    # Edges per (pdf page, column).  The left margin is the most common line
+    # start (robust to hanging list markers and indented first lines); with no
+    # repeated start it falls back to the leftmost edge.
+    edge_counts: dict[tuple[int, str], dict[int, int]] = {}
+    edge_min: dict[tuple[int, str], float] = {}
+    edge_right: dict[tuple[int, str], float] = {}
+    for block in blocks:
+        if block.kind != "body" or not block.text:
+            continue
+        key = (block.pdf_pages[0], block.column)
+        rounded = int(round(block.x0))
+        counts = edge_counts.setdefault(key, {})
+        counts[rounded] = counts.get(rounded, 0) + 1
+        edge_min[key] = min(edge_min.get(key, block.x0), block.x0)
+        edge_right[key] = max(edge_right.get(key, block.x1), block.x1)
+    edges: dict[tuple[int, str], tuple[float, float]] = {}
+    for key, counts in edge_counts.items():
+        best_count = max(counts.values())
+        if best_count >= 2:
+            left_edge = float(
+                max(counts.items(), key=lambda item: (item[1], -item[0]))[0]
+            )
+        else:
+            left_edge = edge_min[key]
+        edges[key] = (left_edge, edge_right[key])
+
+    merged: list[Block] = []
+    for block in blocks:
+        if not merged:
+            merged.append(block)
+            continue
+        previous = merged[-1]
+        can_merge = (
+            previous.kind == "body"
+            and block.kind == "body"
+            and bool(previous.text)
+            and bool(block.text)
+            and previous.column == block.column
+            and previous.pdf_pages[-1] == block.pdf_pages[0]
+        )
+        if can_merge:
+            gap = previous.y0 - block.y1
+            key = (block.pdf_pages[0], block.column)
+            left_edge, right_edge = edges.get(
+                key, (min(previous.x0, block.x0), max(previous.x1, block.x1))
+            )
+            indent_limit = left_edge + body_size * SAME_PAGE_INDENT_RATIO
+            width = max(right_edge - left_edge, body_size)
+            previous_short = (
+                previous.x1 < left_edge + width * SAME_PAGE_SHORT_RATIO
+            )
+            hyphen_continuation = (
+                previous.text.rstrip().endswith("-")
+                and _starts_lowercase(block.text)
+            )
+            if gap < 0 or gap > body_size * SAME_PAGE_GAP_RATIO:
+                can_merge = False
+            elif block.x0 >= indent_limit and not hyphen_continuation:
+                can_merge = False
+            elif not previous_short:
+                pass
+            elif hyphen_continuation:
+                pass
+            elif (
+                not ends_terminal(previous.text)
+                and _starts_lowercase(block.text)
+            ):
+                pass
+            else:
+                can_merge = False
+        if can_merge:
+            merged[-1] = _merge_same_page_blocks(previous, block)
+        else:
+            merged.append(block)
+    return merged
 
 
 def order_boxes(boxes: list[BoxInfo], two_columns: bool) -> list[BoxInfo]:
@@ -975,6 +1360,11 @@ def build_page_blocks(page: PageInfo, body_size: float) -> list[Block]:
             unit_boxes.append(box)
 
     ordered_boxes = order_boxes(unit_boxes, two_columns)
+    previous_text = ""
+    for box in ordered_boxes:
+        if box.kind == "heading" and _false_heading(box, previous_text):
+            box.kind = "body"
+        previous_text = box.text
     reclassify_small_type_quotations(ordered_boxes)
 
     blocks: list[Block] = []
@@ -990,8 +1380,10 @@ def build_page_blocks(page: PageInfo, body_size: float) -> list[Block]:
                 pdf_pages=[page.number],
                 labels=[page.label],
                 ocr=page.ocr,
+                column=box.column,
             )
         )
+    blocks = merge_same_page_lines(blocks, body_size)
 
     for margin in margin_boxes:
         best: Block | None = None
@@ -1058,6 +1450,7 @@ def merge_blocks(left: Block, right: Block) -> Block:
         page_breaks=left.page_breaks + breaks,
         margin_refs=left.margin_refs + right.margin_refs,
         ocr=left.ocr or right.ocr,
+        column=left.column,
     )
 
 
@@ -1876,6 +2269,641 @@ def command_blocks(args: argparse.Namespace, pm: dict[str, Any]) -> int:
     return 0
 
 
+def _resolve_audit_targets(target: str) -> tuple[Path, Path]:
+    """Resolve a stem, blocks directory, or blocks.jsonl path for audit."""
+    raw = Path(target)
+    blocks_path: Path | None = None
+    reader_dir: Path | None = None
+    base: Path | None = None
+
+    if raw.is_file() and raw.name == "blocks.jsonl":
+        blocks_path = raw
+        base = raw.parent
+    elif raw.is_dir():
+        base = raw
+        if (base / "blocks.jsonl").is_file():
+            blocks_path = base / "blocks.jsonl"
+        elif base.parent.name == "Reader":
+            alt = base.parent.parent / "Extract" / base.name / "blocks.jsonl"
+            if alt.is_file():
+                blocks_path = alt
+        elif base.parent.name == "Extract":
+            blocks_path = base / "blocks.jsonl"
+            if not blocks_path.is_file():
+                blocks_path = None
+    else:
+        if raw.is_absolute() or "/" in target or "\\" in target:
+            raise ValueError(f"blocks.jsonl not found for audit target: {target}")
+        root = repository_root()
+        reader_dir = root / "Private/Bibliography/Reader" / target
+        blocks_path = root / "Private/Bibliography/Extract" / target / "blocks.jsonl"
+
+    if blocks_path is None:
+        raise ValueError(f"blocks.jsonl not found for audit target: {target}")
+
+    if base is not None:
+        stem = base.name
+        candidates: list[Path] = []
+        if (base / "figures.json").is_file() or (base / "assets").is_dir():
+            candidates.append(base)
+        if base.parent.name == "Extract":
+            candidates.append(base.parent.parent / "Reader" / stem)
+        elif base.parent.name == "Reader":
+            candidates.append(base)
+        else:
+            candidates.append(base)
+        reader_dir = next(
+            (candidate for candidate in candidates if candidate.is_dir()),
+            candidates[0],
+        )
+    assert reader_dir is not None
+    return blocks_path, reader_dir
+
+
+def _read_blocks_records(path: Path) -> list[dict[str, Any]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError(f"cannot read blocks file {path}: {error}") from error
+    records: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("unit_id"):
+            records.append(record)
+    return records
+
+
+def _unit_page_keys(record: dict[str, Any]) -> tuple[str, ...]:
+    layout = record.get("layout") or {}
+    pages = layout.get("pdf_pages")
+    if isinstance(pages, list) and pages:
+        return tuple(str(page) for page in pages)
+    locator = record.get("locator") or {}
+    return (str(locator.get("value") or ""),)
+
+
+def _running_head_shape(text: str) -> bool:
+    """Header-like short line: no sentence closure, not numbered, few words."""
+    stripped = text.strip()
+    if not stripped or stripped[-1] in ".?!:;":
+        return False
+    if re.match(r"^\W*\d", stripped):
+        return False
+    words = re.findall(r"[A-Za-z][A-Za-z'’\-]*", stripped)
+    return 2 <= len(words) <= 12
+
+
+def audit_running_head_leaks(records: list[dict[str, Any]]) -> list[str]:
+    """Suspected running-head units: repeated header lines or short all-caps lines."""
+    candidates: list[tuple[str, str, tuple[str, ...], str]] = []
+    texts: dict[str, str] = {}
+    for record in records:
+        text = collapse_ws(str(record.get("text_span") or ""))
+        texts[str(record["unit_id"])] = text
+        if not text or len(text) > AUDIT_HEADER_MAX_CHARS:
+            continue
+        fingerprint = header_fingerprint(text)
+        if len(fingerprint) < 4:
+            continue
+        candidates.append(
+            (str(record["unit_id"]), fingerprint, _unit_page_keys(record), text)
+        )
+    grouped: dict[str, list[tuple[str, tuple[str, ...], str]]] = {}
+    for unit_id, fingerprint, pages, text in candidates:
+        grouped.setdefault(fingerprint, []).append((unit_id, pages, text))
+    flagged: set[str] = set()
+    for members in grouped.values():
+        page_keys = {page for _unit, pages, _text in members for page in pages}
+        if len(page_keys) >= 2:
+            flagged.update(
+                unit_id
+                for unit_id, _pages, text in members
+                if _running_head_shape(text)
+            )
+    for record in records:
+        unit_id = str(record["unit_id"])
+        text = texts.get(unit_id, "")
+        if not text or len(text) > AUDIT_HEADER_MAX_CHARS:
+            continue
+        letters = [char for char in text if char.isalpha()]
+        words = re.findall(r"[A-Za-z]+", text)
+        if (
+            len(letters) >= 8
+            and len(words) >= 2
+            and sum(1 for char in letters if char.isupper()) / len(letters) >= 0.8
+        ):
+            flagged.add(unit_id)
+    return [
+        str(record["unit_id"])
+        for record in records
+        if str(record["unit_id"]) in flagged
+    ]
+
+
+def audit_fragmentation(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Line-by-line fragmentation metrics for one blocks file."""
+    texts = [str(record.get("text_span") or "") for record in records]
+    units = len(texts)
+    if units:
+        average = round(statistics.mean(len(text) for text in texts), 1)
+        short = sum(
+            1 for text in texts if len(text.strip()) < AUDIT_SHORT_UNIT_CHARS
+        )
+        short_ratio = round(short / units, 3)
+    else:
+        average = 0.0
+        short_ratio = 0.0
+    hyphen_splits = 0
+    kinds: list[str] = []
+    for record in records:
+        layout = record.get("layout") or {}
+        kinds.append(str(layout.get("kind") or "body"))
+    for index in range(len(texts) - 1):
+        if kinds[index] != "body" or kinds[index + 1] != "body":
+            continue
+        left, right = texts[index], texts[index + 1]
+        if left.rstrip().endswith("-") and _starts_lowercase(right.lstrip()):
+            hyphen_splits += 1
+    fragmented = bool(units) and (
+        average < AUDIT_AVG_UNIT_CHARS
+        or hyphen_splits >= AUDIT_HYPHEN_SPLITS
+    )
+    return {
+        "units": units,
+        "avg_chars": average,
+        "short_ratio": short_ratio,
+        "hyphen_splits": hyphen_splits,
+        "fragmented": fragmented,
+    }
+
+
+def _figure_record_numbers(record: dict[str, Any]) -> set[str]:
+    """Figure numbers covered by one figures.json record id/caption."""
+    found: set[str] = set()
+    for value in (record.get("id"), record.get("caption_en"),
+                  record.get("caption_zh")):
+        if not isinstance(value, str):
+            continue
+        for match in FIGURE_MENTION_RE.finditer(value):
+            found.add(match.group(2).casefold())
+        if value == record.get("id"):
+            for match in re.finditer(r"(\d+[A-Za-z]?)", value):
+                found.add(match.group(1).casefold())
+    return found
+
+
+def audit_figure_coverage(
+    records: list[dict[str, Any]], reader_dir: Path
+) -> tuple[list[str], list[str]]:
+    """Mentioned Figure/Fig./Diagram units and mentioned labels not in figures.json."""
+    mentioned_units: list[str] = []
+    labels: list[str] = []
+    seen_labels: set[str] = set()
+    for record in records:
+        text = str(record.get("text_span") or "")
+        matches = list(FIGURE_MENTION_RE.finditer(text))
+        if matches:
+            unit_id = str(record["unit_id"])
+            if unit_id not in mentioned_units:
+                mentioned_units.append(unit_id)
+        for match in matches:
+            kind = "Diagram" if match.group(1).casefold().startswith("diagram") else "Figure"
+            number = match.group(2)
+            label = f"{kind} {number}"
+            key = f"{kind.casefold()}:{number.casefold()}"
+            if key not in seen_labels:
+                seen_labels.add(key)
+                labels.append(label)
+
+    covered: set[str] = set()
+    path = reader_dir / "figures.json"
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = []
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    covered |= _figure_record_numbers(item)
+
+    def covered_label(label: str) -> bool:
+        number = label.rsplit(" ", 1)[-1].casefold()
+        return number in covered
+
+    missing = [label for label in labels if not covered_label(label)]
+
+    def natural_key(label: str) -> tuple[str, int, str]:
+        kind, _, number = label.partition(" ")
+        match = re.match(r"(\d+)([A-Za-z]?)", number)
+        if match:
+            return (kind, int(match.group(1)), match.group(2).casefold())
+        return (kind, 0, number.casefold())
+
+    missing.sort(key=natural_key)
+    return mentioned_units, missing
+
+
+def _audit_normalize(text: str) -> str:
+    """NFKC-normalize audit text so Unicode math italics match ASCII checks."""
+    return collapse_ws(unicodedata.normalize("NFKC", text))
+
+
+def _looks_like_math_symbol_only(text: str) -> bool:
+    """True for a block made only of math glyphs and punctuation."""
+    stripped = text.strip()
+    if not any(char in "∫∮∑∏∂→∞∆Δ" for char in stripped):
+        return False
+    return not any(char.isalpha() for char in stripped)
+
+
+def _looks_like_broken_equation(text: str) -> bool:
+    """Single-block broken or OCR-garbled formula signatures."""
+    stripped = _audit_normalize(text)
+    simple = stripped.strip(" ,.;:")
+    compact = re.sub(r"\s+", "", simple)
+    if BROKEN_EQUATION_EDGE_RE.search(stripped):
+        return True
+    if simple.lower() in BROKEN_EQUATION_LONE_TOKENS:
+        return True
+    if BROKEN_EQUATION_SIMPLE_RE.match(compact):
+        return True
+    if BROKEN_EQUATION_LIM_FRAGMENT_RE.match(simple):
+        return True
+    if _looks_like_math_symbol_only(stripped):
+        return True
+    if any(
+        pattern.search(stripped)
+        for pattern in BROKEN_EQUATION_DEBRIS_PATTERNS
+    ):
+        return True
+    if BROKEN_EQUATION_ACCENT_RE.search(stripped) and (
+        ":=" in stripped or BROKEN_EQUATION_LIM_RE.search(stripped)
+    ):
+        return True
+    if _is_short_math_fragment(stripped):
+        return True
+    return any(
+        pattern.search(stripped) for pattern in BROKEN_EQUATION_OCR_PATTERNS
+    )
+
+
+def _is_short_math_fragment(text: str) -> bool:
+    """Short unit dense in formula markers and not ordinary prose."""
+    normalized = _audit_normalize(text)
+    if not normalized or len(normalized) > AUDIT_BROKEN_EQUATION_CHARS:
+        return False
+    if not MATH_FRAGMENT_TOKEN_RE.search(normalized):
+        return False
+    return not BROKEN_EQUATION_PROSE_RE.search(normalized)
+
+
+def _is_isolated_math_symbol(text: str) -> bool:
+    """Lone punctuation, operator, or OCR-mangled glyph block."""
+    stripped = _audit_normalize(text)
+    if not stripped or len(stripped) > 2:
+        return False
+    if stripped in ISOLATED_MATH_LITERALS:
+        return True
+    return all(
+        unicodedata.category(char)[0] in {"P", "S"} for char in stripped
+    )
+
+
+def _looks_like_math_context(text: str) -> bool:
+    """Short unit with formula markers and no ordinary prose signature."""
+    normalized = _audit_normalize(text)
+    if not normalized:
+        return False
+    if _looks_like_broken_equation(normalized):
+        return True
+    if len(normalized) > AUDIT_BROKEN_EQUATION_CHARS:
+        return False
+    return bool(
+        MATH_FRAGMENT_TOKEN_RE.search(normalized)
+        and not BROKEN_EQUATION_PROSE_RE.search(normalized)
+    )
+
+
+def audit_broken_equations(records: list[dict[str, Any]]) -> list[str]:
+    """Unit ids whose short blocks look like split or OCR-garbled formulas.
+
+    Text is NFKC-normalized first so Unicode mathematical italic characters
+    (``𝑣 =``, ``𝑑𝑥 𝑑𝑡``) collapse to their ASCII forms and match the same
+    signatures as ordinary extraction garbage. Detection ignores
+    ``reader.json`` skips; ``command_audit`` additionally reports
+    ``unskipped_broken_equations`` for the strict gate.
+    """
+    texts = [
+        _audit_normalize(str(record.get("text_span") or ""))
+        for record in records
+    ]
+    flagged: set[int] = set()
+    for index, text in enumerate(texts):
+        if not text or len(text) > AUDIT_BROKEN_EQUATION_CHARS:
+            continue
+        if _looks_like_broken_equation(text):
+            flagged.add(index)
+    for index in range(len(texts) - 1):
+        if _is_short_math_fragment(texts[index]) and _is_short_math_fragment(
+            texts[index + 1]
+        ):
+            flagged.add(index)
+            flagged.add(index + 1)
+    contexts = [_looks_like_math_context(text) for text in texts]
+    for index, text in enumerate(texts):
+        if not _is_isolated_math_symbol(text):
+            continue
+        start = max(0, index - ISOLATED_MATH_WINDOW)
+        end = min(len(texts), index + ISOLATED_MATH_WINDOW + 1)
+        if any(
+            other != index and contexts[other]
+            for other in range(start, end)
+        ):
+            flagged.add(index)
+    return [str(records[index]["unit_id"]) for index in sorted(flagged)]
+
+
+def _reader_skip_unit_ids(reader_dir: Path) -> set[str]:
+    """Unit ids the reader.json skip list removes, if the file is valid."""
+    path = reader_dir / "reader.json"
+    if not path.is_file():
+        return set()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(raw, dict):
+        return set()
+    skip = raw.get("skip")
+    if not isinstance(skip, list):
+        return set()
+    return {str(unit_id) for unit_id in skip if isinstance(unit_id, str)}
+
+
+_STANDARD_HEADING_TEXTS = frozenset(
+    {
+        "abstract", "introduction", "conclusion", "references",
+        "reference", "bibliography", "acknowledgements",
+        "acknowledgments", "contents", "notes", "index", "appendix",
+    }
+)
+_SECTION_HEADING_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.)\s+\S"
+)
+_FIGURE_WRAPPED_LABEL_RE = re.compile(r"^\([^\s()]{1,2}\)$")
+
+
+def _is_standard_heading_text(text: str) -> bool:
+    """Numbered or conventional section heading text."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if _SECTION_HEADING_RE.match(stripped):
+        return True
+    return stripped.rstrip(" .:;").casefold() in _STANDARD_HEADING_TEXTS
+
+
+def _is_standard_heading(record: dict[str, Any], text: str) -> bool:
+    layout = record.get("layout") or {}
+    if str(layout.get("kind") or "").casefold() == "heading":
+        return True
+    return _is_standard_heading_text(text)
+
+
+def _strip_combining_marks(text: str) -> str:
+    normalized = unicodedata.normalize("NFC", text)
+    return "".join(
+        char for char in normalized
+        if unicodedata.category(char)[0] != "M"
+    )
+
+
+def _figure_label_token_like(token: str) -> bool:
+    """Single letter/Greek, short symbol, or (a)/(b)-style panel label token."""
+    if not token:
+        return False
+    core = token.strip(".,;:")
+    if not core:
+        return all(not char.isalnum() for char in token)
+    if _FIGURE_WRAPPED_LABEL_RE.match(core):
+        return True
+    if len(core) <= 3 and all(not char.isalnum() for char in core):
+        return True
+    base = _strip_combining_marks(core)
+    if len(base) == 1 and base.isalpha():
+        return True
+    if (
+        len(base) == 2
+        and base[0].isalpha()
+        and base[1] in "′'’"
+    ):
+        return True
+    return False
+
+
+def _looks_like_figure_label_text(text: str) -> bool:
+    """Very short block shaped like a diagram-internal label, not prose."""
+    stripped = _audit_normalize(text)
+    if not stripped or len(stripped) > AUDIT_FIGURE_LABEL_MAX_CHARS:
+        return False
+    if _is_standard_heading_text(stripped):
+        return False
+    tokens = stripped.split()
+    if not 1 <= len(tokens) <= 2:
+        return False
+    return all(_figure_label_token_like(token) for token in tokens)
+
+
+def _load_figure_entries(reader_dir: Path) -> list[dict[str, Any]]:
+    path = reader_dir / "figures.json"
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _figure_entry_is_image(entry: dict[str, Any]) -> bool:
+    """Whether a figures.json entry is an image figure (reader-build rule)."""
+    kind = entry.get("kind")
+    if kind in ("figure", "equation"):
+        return kind == "figure"
+    latex = entry.get("latex")
+    return not (isinstance(latex, str) and latex.strip())
+
+
+def _figure_anchor_indexes(
+    records: list[dict[str, Any]],
+    texts: list[str],
+    reader_dir: Path,
+) -> set[int]:
+    """Block indexes anchored at a figure caption or figures.json mount."""
+    anchors: set[int] = {
+        index for index, text in enumerate(texts)
+        if FIGURE_MENTION_RE.search(text)
+    }
+    index_by_unit = {
+        str(record["unit_id"]): index
+        for index, record in enumerate(records)
+    }
+    for entry in _load_figure_entries(reader_dir):
+        if not _figure_entry_is_image(entry):
+            continue
+        after_unit = entry.get("after_unit")
+        if isinstance(after_unit, str) and after_unit in index_by_unit:
+            anchors.add(index_by_unit[after_unit])
+            continue
+        numbers = _figure_record_numbers(entry)
+        if not numbers:
+            continue
+        for index, text in enumerate(texts):
+            if any(
+                match.group(2).casefold() in numbers
+                for match in FIGURE_MENTION_RE.finditer(text)
+            ):
+                anchors.add(index)
+    return anchors
+
+
+def audit_figure_label_leaks(
+    records: list[dict[str, Any]], reader_dir: Path
+) -> list[str]:
+    """Short label-like blocks within ±8 units of a figure caption/mount."""
+    texts = [
+        _audit_normalize(str(record.get("text_span") or ""))
+        for record in records
+    ]
+    anchors = _figure_anchor_indexes(records, texts, reader_dir)
+    if not anchors:
+        return []
+    flagged: set[int] = set()
+    for anchor in anchors:
+        start = max(0, anchor - AUDIT_FIGURE_LABEL_WINDOW)
+        end = min(len(records), anchor + AUDIT_FIGURE_LABEL_WINDOW + 1)
+        for index in range(start, end):
+            if index in anchors:
+                continue
+            record = records[index]
+            text = texts[index]
+            if _is_standard_heading(record, text):
+                continue
+            if _looks_like_figure_label_text(text):
+                flagged.add(index)
+    return [str(records[index]["unit_id"]) for index in sorted(flagged)]
+
+
+def _looks_like_normal_short_prose(text: str) -> bool:
+    """Whether a short block reads as an ordinary terminal sentence phrase."""
+    stripped = text.strip()
+    if not stripped or stripped[-1] not in ".?!":
+        return False
+    if not re.search(r"[^\W\d_]{2,}", stripped, re.UNICODE):
+        return False
+    if _looks_like_broken_equation(stripped):
+        return False
+    return not _looks_like_math_context(stripped)
+
+
+def audit_tiny_orphan_units(
+    records: list[dict[str, Any]], skip_ids: set[str]
+) -> list[str]:
+    """Non-blocking checklist of suspicious unskipped units <= 18 chars.
+
+    Standard section headings and short normal terminal phrases are excluded;
+    single glyphs, stray symbols, formula shards, and verbless fragments are
+    listed so the agent can X-ray the whole extraction in one pass.
+    """
+    flagged: list[str] = []
+    for record in records:
+        unit_id = str(record["unit_id"])
+        if unit_id in skip_ids:
+            continue
+        text = _audit_normalize(str(record.get("text_span") or ""))
+        if not text or len(text) > AUDIT_TINY_ORPHAN_CHARS:
+            continue
+        if _is_standard_heading(record, text):
+            continue
+        if _looks_like_normal_short_prose(text):
+            continue
+        flagged.append(unit_id)
+    return flagged
+
+
+def command_audit(args: argparse.Namespace, _pm: Any = None) -> int:
+    """Deterministic extraction-quality audit report for a stem or blocks dir.
+
+    ``broken_equations`` lists every detected broken or OCR-garbled formula
+    unit; ``unskipped_broken_equations`` removes ids already covered by the
+    stem's reader.json ``skip`` list and drives the ``--strict`` failure.
+    ``figure_label_leaks`` similarly lists diagram-internal label blocks near
+    figure captions/mounts, and ``unskipped_figure_label_leaks`` drives the
+    strict gate. ``tiny_orphan_units`` is a non-blocking <=18-character
+    checklist of suspicious active units.
+    """
+    blocks_path, reader_dir = _resolve_audit_targets(args.target)
+    records = _read_blocks_records(blocks_path)
+    jstor_leaks = [
+        str(record["unit_id"])
+        for record in records
+        if jstor_leak_text(str(record.get("text_span") or ""))
+    ]
+    running_heads = audit_running_head_leaks(records)
+    cid_glyphs = [
+        str(record["unit_id"])
+        for record in records
+        if "(cid:" in str(record.get("text_span") or "").casefold()
+    ]
+    broken_equations = audit_broken_equations(records)
+    skip_ids = _reader_skip_unit_ids(reader_dir)
+    unskipped_broken_equations = [
+        unit_id for unit_id in broken_equations if unit_id not in skip_ids
+    ]
+    figure_label_leaks = audit_figure_label_leaks(records, reader_dir)
+    unskipped_figure_label_leaks = [
+        unit_id
+        for unit_id in figure_label_leaks
+        if unit_id not in skip_ids
+    ]
+    tiny_orphan_units = audit_tiny_orphan_units(records, skip_ids)
+    figure_mentions, missing_figures = audit_figure_coverage(records, reader_dir)
+    fragmentation = audit_fragmentation(records)
+    report = {
+        "jstor_cover_leaks": jstor_leaks,
+        "running_head_leaks": running_heads,
+        "fragmentation": fragmentation,
+        "cid_glyphs": cid_glyphs,
+        "broken_equations": broken_equations,
+        "unskipped_broken_equations": unskipped_broken_equations,
+        "figure_label_leaks": figure_label_leaks,
+        "unskipped_figure_label_leaks": unskipped_figure_label_leaks,
+        "tiny_orphan_units": tiny_orphan_units,
+        "figure_mentions": figure_mentions,
+        "missing_figures": missing_figures,
+    }
+    json_output(report)
+    if args.strict and (
+        jstor_leaks
+        or running_heads
+        or fragmentation["fragmented"]
+        or cid_glyphs
+        or unskipped_broken_equations
+        or unskipped_figure_label_leaks
+        or missing_figures
+    ):
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pdf-extract.py",
@@ -1905,6 +2933,17 @@ def build_parser() -> argparse.ArgumentParser:
                        help="build units from OCR lines for every page")
     blocks.add_argument("--force", action="store_true")
     blocks.set_defaults(handler=command_blocks)
+
+    audit = subparsers.add_parser(
+        "audit", help="extraction quality audit for a stem or blocks directory"
+    )
+    audit.add_argument("target", help="stem or blocks directory path")
+    audit.add_argument(
+        "--strict",
+        action="store_true",
+        help="return nonzero when the audit finds defects",
+    )
+    audit.set_defaults(handler=command_audit)
 
     find = subparsers.add_parser("find", help="case-insensitive phrase search")
     find.add_argument("pdf")
@@ -1942,19 +2981,23 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args(argv)
-    try:
-        pm = load_pdfminer()
-    except PdfminerMissing:
-        print(MISSING_PDFMINER, file=sys.stderr)
-        return 2
+    pm = None
+    if args.command != "audit":
+        try:
+            pm = load_pdfminer()
+        except PdfminerMissing:
+            print(MISSING_PDFMINER, file=sys.stderr)
+            return 2
     try:
         return args.handler(args, pm)
     except (OSError, ValueError, UnicodeError) as error:
         print(f"ERROR {error}", file=sys.stderr)
         return 2
-    except pm["PDFSyntaxError"] as error:
-        print(f"ERROR {error}", file=sys.stderr)
-        return 2
+    except Exception as error:
+        if pm is not None and isinstance(error, pm["PDFSyntaxError"]):
+            print(f"ERROR {error}", file=sys.stderr)
+            return 2
+        raise
 
 
 if __name__ == "__main__":

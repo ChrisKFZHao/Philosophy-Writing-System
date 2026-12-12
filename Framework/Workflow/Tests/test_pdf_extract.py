@@ -1187,6 +1187,479 @@ class PdfExtractTests(unittest.TestCase):
         rewritten = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(rewritten["unit_count"], 1)
 
+    def test_jstor_cover_page_is_dropped_without_disturbing_labels(self) -> None:
+        cover = [
+            text_box("JSTOR is a not-for-profit service that helps scholars.", y=560),
+            text_box("Your use of the JSTOR archive indicates your acceptance of the "
+                     "Terms & Conditions of Use, available at https://about.jstor.org/terms",
+                     y=520),
+            text_box("Stable URL: https://www.jstor.org/stable/123456", y=480),
+            text_box("Article metadata that must not become a unit.", y=440),
+        ]
+        pages = [
+            cover,
+            [text_box("First article page has ordinary prose.", y=400),
+             text_box("201", x=300, y=20, size=8)],
+            [text_box("Second article page has ordinary prose.", y=400),
+             text_box("202", x=300, y=20, size=8)],
+        ]
+        pdf = self.fixture(pages=pages)
+        self.assertTrue(
+            EXTRACT.jstor_cover_text(
+                "JSTOR is a not-for-profit service ... https://about.jstor.org/terms"
+            )
+        )
+        # The footer notice alone occurs on every downloaded article page.
+        self.assertFalse(
+            EXTRACT.jstor_cover_text(
+                "Article body prose. All use subject to https://about.jstor.org/terms"
+            )
+        )
+        units = self.write_blocks(pdf, key="JSTORCOVER")
+        texts = [unit["text_span"] for unit in units]
+        joined = " ".join(texts)
+        self.assertNotIn("JSTOR", joined)
+        self.assertNotIn("Stable URL", joined)
+        self.assertNotIn("Article metadata", joined)
+        self.assertEqual(len(units), 2)
+        self.assertEqual(
+            [unit["locator"]["value"] for unit in units], ["201", "202"]
+        )
+
+    def test_ocr_jittered_alternating_headers_are_dropped(self) -> None:
+        odd_heads = [
+            "CAUSAL MOTION AND FREE WILL 101",
+            "CAUSAL MOTION AND FREE W1LL 103",
+            "CA USAL MOTION AND FREE WILL 105",
+        ]
+        even_heads = [
+            "FRANK ARNTZENIUS",
+            "FRANK ARNTZENlUS",
+            "FRANK ARNTZEMIUS",
+        ]
+        pages = []
+        for number in range(1, 7):
+            head = even_heads[number // 2 - 1] if number % 2 == 0 \
+                else odd_heads[(number - 1) // 2]
+            box_list = [
+                text_box(head, x=180, y=760, size=8),
+                text_box(f"Unique body sentence for page {number} here.", y=400),
+            ]
+            if number == 2:
+                box_list.append(
+                    text_box("Special Section", x=180, y=600, size=14)
+                )
+            pages.append(box_list)
+        pdf = self.fixture(pages=pages)
+        units = self.write_blocks(pdf, key="JITTER")
+        joined = " ".join(unit["text_span"] for unit in units)
+        self.assertNotIn("CAUSAL", joined)
+        self.assertNotIn("CA USAL", joined)
+        self.assertNotIn("ARNTZEN", joined)
+        for number in range(1, 7):
+            self.assertIn(f"Unique body sentence for page {number}", joined)
+        special = [unit for unit in units
+                   if unit["text_span"] == "Special Section"]
+        self.assertEqual(len(special), 1)
+        self.assertEqual(special[0]["layout"]["kind"], "heading")
+
+    def test_false_heading_is_suppressed(self) -> None:
+        def box(text: str, size: float = 12.0) -> object:
+            return EXTRACT.BoxInfo(
+                72.0, 100.0, 400.0, 112.0, [text], text,
+                {size: len(text)}, size, False, 1,
+            )
+
+        self.assertEqual(
+            EXTRACT.classify_box(box("a lowercase continuation"), 10.0, 396.0),
+            "body",
+        )
+        self.assertEqual(
+            EXTRACT.classify_box(box("a broken heading-"), 10.0, 396.0),
+            "body",
+        )
+        self.assertEqual(
+            EXTRACT.classify_box(
+                box("A Heading After Unfinished Text"), 10.0, 396.0,
+                previous_text="the previous line has no closing stop",
+            ),
+            "body",
+        )
+        self.assertEqual(
+            EXTRACT.classify_box(
+                box("A Real Heading"), 10.0, 396.0,
+                previous_text="The previous line is a closed sentence.",
+            ),
+            "heading",
+        )
+        self.assertEqual(EXTRACT.classify_box(box("A Real Heading"), 10.0, 396.0),
+                         "heading")
+
+        pdf = self.fixture(pages=[[
+            text_box(
+                "the line before the supposed heading does not end",
+                y=500,
+            ),
+            text_box("The Supposed Heading", y=450, size=14),
+        ]])
+        units = self.write_blocks(pdf, key="FALSEHEAD")
+        kinds = {unit["text_span"]: unit["layout"]["kind"] for unit in units}
+        self.assertEqual(kinds.get("The Supposed Heading"), "body")
+
+    def test_merge_same_page_lines_rules(self) -> None:
+        def block(text: str, x0: float, y0: float, x1: float, y1: float,
+                  kind: str = "body", page: int = 1) -> object:
+            return EXTRACT.Block(
+                kind=kind, text=text, x0=x0, y0=y0, x1=x1, y1=y1,
+                pdf_pages=[page], labels=[str(page)],
+            )
+
+        merged = EXTRACT.merge_same_page_lines(
+            [
+                block("The argument runs on", 72, 100, 500, 110),
+                block("through a lowercase line.", 72, 87, 500, 97),
+            ],
+            10.0,
+        )
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(
+            merged[0].text, "The argument runs on through a lowercase line."
+        )
+        hyphen = EXTRACT.merge_same_page_lines(
+            [
+                block("inter-", 72, 100, 300, 110),
+                block("national relations continue.", 72, 87, 500, 97),
+            ],
+            10.0,
+        )
+        self.assertEqual(len(hyphen), 1)
+        self.assertEqual(hyphen[0].text, "international relations continue.")
+        indented = EXTRACT.merge_same_page_lines(
+            [
+                block("A full line that almost reaches the margin", 72, 100, 500, 110),
+                block("indented new paragraph", 90, 87, 500, 97),
+            ],
+            10.0,
+        )
+        self.assertEqual(len(indented), 2)
+        spaced = EXTRACT.merge_same_page_lines(
+            [
+                block("A line whose sentence has not ended", 72, 100, 500, 110),
+                block("continued after a paragraph gap.", 72, 75, 500, 85),
+            ],
+            10.0,
+        )
+        self.assertEqual(len(spaced), 2)
+        short_terminal = EXTRACT.merge_same_page_lines(
+            [
+                block("A short complete paragraph.", 72, 100, 260, 110),
+                block("A new paragraph starts here.", 72, 87, 500, 97),
+            ],
+            10.0,
+        )
+        self.assertEqual(len(short_terminal), 2)
+        not_body = EXTRACT.merge_same_page_lines(
+            [
+                block("A heading", 72, 100, 500, 110, kind="heading"),
+                block("lowercase body after heading", 72, 87, 500, 97),
+            ],
+            10.0,
+        )
+        self.assertEqual(len(not_body), 2)
+
+    def audit_fixture(self, blocks: list[dict], figures: list[dict] | None = None) -> Path:
+        self._audit_cases = getattr(self, "_audit_cases", 0) + 1
+        bib = self.temp / f"audit-case-{self._audit_cases}"
+        extract = bib / "Extract" / "AUDIT_2020_Test"
+        reader = bib / "Reader" / "AUDIT_2020_Test"
+        extract.mkdir(parents=True)
+        reader.mkdir(parents=True)
+        (extract / "blocks.jsonl").write_text(
+            "".join(json.dumps(record) + "\n" for record in blocks),
+            encoding="utf-8",
+        )
+        if figures is not None:
+            (reader / "figures.json").write_text(
+                json.dumps(figures), encoding="utf-8"
+            )
+        return extract
+
+    def audit_record(self, unit_id: str, text: str, page: int = 1) -> dict:
+        return {
+            "unit_id": unit_id,
+            "text_span": text,
+            "locator": {"kind": "page", "value": str(page)},
+            "layout": {"kind": "body", "pdf_pages": [page]},
+        }
+
+    def test_audit_reports_extraction_defects_and_strict_exit(self) -> None:
+        records = [
+            self.audit_record("j1", "Stable URL: https://www.jstor.org/stable/1", 1),
+            self.audit_record("h1", "FRANK ARNTZENIUS", 3),
+            self.audit_record("h2", "FRANK ARNTZENIUS", 5),
+            self.audit_record(
+                "h3", "ARE THERE REALLY INSTANTANEOUS VELOCITIES? 189", 4
+            ),
+            self.audit_record("n1", "Introduction", 2),
+            self.audit_record("c1", "A broken glyph (cid:12) here.", 2),
+            self.audit_record("f1", "See Figure 1 and Fig. 2 for details.", 2),
+            self.audit_record("d1", "Diagram 3 shows the trajectories.", 3),
+        ]
+        figures = [
+            {"id": "fig-1", "src": "assets/fig-1.png",
+             "caption_en": "Figure 1: A diagram"}
+        ]
+        extract = self.audit_fixture(records, figures)
+        report = self.json_main("audit", extract)
+        self.assertEqual(set(report), {
+            "jstor_cover_leaks", "running_head_leaks", "fragmentation",
+            "cid_glyphs", "broken_equations", "unskipped_broken_equations",
+            "figure_label_leaks", "unskipped_figure_label_leaks",
+            "tiny_orphan_units", "figure_mentions", "missing_figures",
+        })
+        self.assertEqual(report["figure_label_leaks"], [])
+        self.assertEqual(report["unskipped_figure_label_leaks"], [])
+        self.assertEqual(report["jstor_cover_leaks"], ["j1"])
+        self.assertIn("h1", report["running_head_leaks"])
+        self.assertIn("h2", report["running_head_leaks"])
+        self.assertIn("h3", report["running_head_leaks"])
+        self.assertNotIn("n1", report["running_head_leaks"])
+        self.assertEqual(report["cid_glyphs"], ["c1"])
+        self.assertEqual(report["broken_equations"], [])
+        self.assertEqual(report["unskipped_broken_equations"], [])
+        self.assertEqual(report["figure_mentions"], ["f1", "d1"])
+        self.assertIn("Figure 2", report["missing_figures"])
+        self.assertIn("Diagram 3", report["missing_figures"])
+        self.assertNotIn("Figure 1", report["missing_figures"])
+        code, _stdout, _stderr = self.run_main("audit", extract, "--strict")
+        self.assertEqual(code, 1)
+        code, _stdout, _stderr = self.run_main("audit", str(extract / "blocks.jsonl"))
+        self.assertEqual(code, 0)
+
+    def test_audit_fragmentation_metrics(self) -> None:
+        clean = [
+            self.audit_record(
+                "clean1",
+                "This is a sufficiently long unit of body prose that spans well "
+                "over one hundred and fifty characters so the audit does not "
+                "consider the extraction fragmented at all. " * 2,
+                1,
+            ),
+            self.audit_record(
+                "clean2",
+                "Another long unit of prose that comfortably exceeds the average "
+                "character threshold used by the extraction quality audit.",
+                2,
+            ),
+        ]
+        extract = self.audit_fixture(clean)
+        report = self.json_main("audit", extract)
+        self.assertEqual(report["fragmentation"]["units"], 2)
+        self.assertFalse(report["fragmentation"]["fragmented"])
+        self.assertEqual(
+            self.run_main("audit", extract, "--strict")[0], 0
+        )
+
+        fragmented = [
+            self.audit_record("x1", "alpha-", 1),
+            self.audit_record("x2", "beta gamma.", 1),
+            self.audit_record("x3", "delta-", 1),
+            self.audit_record("x4", "epsilon zeta.", 1),
+            self.audit_record("x5", "eta-", 1),
+            self.audit_record("x6", "theta iota.", 1),
+        ]
+        extract = self.audit_fixture(fragmented)
+        report = self.json_main("audit", extract)
+        fragment = report["fragmentation"]
+        self.assertEqual(fragment["units"], 6)
+        self.assertEqual(fragment["hyphen_splits"], 3)
+        self.assertEqual(fragment["short_ratio"], 1.0)
+        self.assertTrue(fragment["fragmented"])
+        self.assertEqual(self.run_main("audit", extract, "--strict")[0], 1)
+
+    def test_audit_broken_equations_detects_split_display_formulas(self) -> None:
+        long_text = (
+            "Sustained philosophical prose about instantaneous velocity, "
+            "limits, and the metaphysics of motion keeps this unit well above "
+            "the short-unit threshold used by the fragmentation audit. " * 3
+        )
+        records = [
+            self.audit_record("p1", long_text, 2),
+            self.audit_record("m29", "x(t + ∆t) − x(t − ∆t) / 2∆t", 3),
+            self.audit_record("m30", "dx(t) dt", 3),
+            self.audit_record("m31", "¯u(t, ∆t) = lim ∆t→0", 3),
+            self.audit_record("m32", "˙x(t) :=", 3),
+            self.audit_record("m33", ":= lim ∆t→0", 3),
+            self.audit_record("m34", "˙p = −", 16),
+            self.audit_record("p2", long_text, 4),
+            self.audit_record("p3", long_text, 5),
+        ]
+        extract = self.audit_fixture(records)
+        report = self.json_main("audit", extract)
+        expected = {"m29", "m30", "m31", "m32", "m33", "m34"}
+        self.assertEqual(set(report["broken_equations"]), expected)
+        self.assertEqual(
+            set(report["unskipped_broken_equations"]), expected
+        )
+        self.assertEqual(self.run_main("audit", extract, "--strict")[0], 1)
+
+        reader = extract.parent.parent / "Reader" / extract.name
+        (reader / "reader.json").write_text(
+            json.dumps({"skip": sorted(expected)}), encoding="utf-8"
+        )
+        skipped = self.json_main("audit", extract)
+        self.assertEqual(set(skipped["broken_equations"]), expected)
+        self.assertEqual(skipped["unskipped_broken_equations"], [])
+        self.assertEqual(self.run_main("audit", extract, "--strict")[0], 0)
+
+    def test_audit_figure_label_leaks_gate_and_skip(self) -> None:
+        long_text = (
+            "Sustained philosophical prose about instantaneous velocity, "
+            "limits, and the metaphysics of motion keeps this unit well above "
+            "the short-unit threshold used by the fragmentation audit. " * 3
+        )
+        caption = (
+            "Figure 2: Trajectories compatible with an object on surface Σ "
+            "located at position p with velocity u."
+        )
+        records = [
+            self.audit_record("p1", long_text, 6),
+            self.audit_record("l1", "p", 6),
+            self.audit_record("l2", "u", 6),
+            self.audit_record("l3", "Σ", 6),
+            self.audit_record("cap", caption, 6),
+            self.audit_record("l4", "u", 6),
+            self.audit_record("l5", "p", 6),
+            self.audit_record("l6", "Σ", 6),
+            self.audit_record("p2", long_text, 6),
+            self.audit_record("p3", long_text, 6),
+            self.audit_record("p4", long_text, 6),
+        ]
+        figures = [{
+            "id": "fig-2",
+            "kind": "figure",
+            "src": "assets/fig-2.png",
+            "after_unit": "cap",
+            "caption_en": caption,
+        }]
+        extract = self.audit_fixture(records, figures)
+        report = self.json_main("audit", extract)
+        expected = {"l1", "l2", "l3", "l4", "l5", "l6"}
+        self.assertEqual(set(report["figure_label_leaks"]), expected)
+        self.assertEqual(
+            set(report["unskipped_figure_label_leaks"]), expected
+        )
+        self.assertTrue(expected <= set(report["tiny_orphan_units"]))
+        self.assertEqual(self.run_main("audit", extract, "--strict")[0], 1)
+
+        reader = extract.parent.parent / "Reader" / extract.name
+        (reader / "reader.json").write_text(
+            json.dumps({"skip": sorted(expected)}), encoding="utf-8"
+        )
+        skipped = self.json_main("audit", extract)
+        self.assertEqual(set(skipped["figure_label_leaks"]), expected)
+        self.assertEqual(skipped["unskipped_figure_label_leaks"], [])
+        self.assertEqual(self.run_main("audit", extract, "--strict")[0], 0)
+
+    def test_audit_broken_equations_detects_unicode_math_italics(self) -> None:
+        long_text = (
+            "Sustained philosophical prose about instantaneous velocity, "
+            "limits, and the metaphysics of motion keeps this unit well above "
+            "the short-unit threshold used by the fragmentation audit. " * 3
+        )
+        records = [
+            self.audit_record("p1", long_text, 2),
+            self.audit_record("italic1", "𝑣 =", 2),
+            self.audit_record("italic2", "𝑑𝑥 𝑑𝑡", 2),
+            self.audit_record("italic3", "𝑥' − 𝑥) 𝑡' − 𝑡)", 3),
+            self.audit_record("p2", long_text, 4),
+        ]
+        extract = self.audit_fixture(records)
+        report = self.json_main("audit", extract)
+        expected = {"italic1", "italic2", "italic3"}
+        self.assertEqual(set(report["broken_equations"]), expected)
+        self.assertEqual(
+            set(report["unskipped_broken_equations"]), expected
+        )
+        self.assertEqual(self.run_main("audit", extract, "--strict")[0], 1)
+
+        reader = extract.parent.parent / "Reader" / extract.name
+        (reader / "reader.json").write_text(
+            json.dumps({"skip": sorted(expected)}), encoding="utf-8"
+        )
+        skipped = self.json_main("audit", extract)
+        self.assertEqual(skipped["unskipped_broken_equations"], [])
+        self.assertEqual(self.run_main("audit", extract, "--strict")[0], 0)
+
+    def test_audit_standard_headings_not_figure_label_leaks(self) -> None:
+        records = [
+            self.audit_record("h1", "1 Introduction", 2),
+            self.audit_record("h2", "4. Conclusion", 2),
+            self.audit_record(
+                "cap",
+                "Figure 2: A diagram with panel labels (a) and (b).",
+                2,
+            ),
+        ]
+        extract = self.audit_fixture(records)
+        report = self.json_main("audit", extract)
+        self.assertNotIn("h1", report["figure_label_leaks"])
+        self.assertNotIn("h2", report["figure_label_leaks"])
+        self.assertNotIn("h1", report["tiny_orphan_units"])
+        self.assertNotIn("h2", report["tiny_orphan_units"])
+
+    def test_audit_broken_equations_detects_ocr_integral_garbles(self) -> None:
+        records = [
+            self.audit_record("g1", "v(t2) = v(tl)+ Ja(t) dt", 14),
+            self.audit_record("g2", "v(t,+At) = v(to)+ f a(t) dt", 20),
+            self.audit_record("g3", "x(to+At)= x(to)+ J v(t) dt.", 20),
+            self.audit_record(
+                "g4", "Tp s(x , t2 ) = s(x, ti) + Xpv(x, t)dt.", 15
+            ),
+            self.audit_record("g5", "dt", 15),
+            self.audit_record("g6", "lim o,0", 17),
+        ]
+        extract = self.audit_fixture(records)
+        report = self.json_main("audit", extract)
+        flagged = set(report["broken_equations"])
+        for unit_id in ("g1", "g2", "g3", "g4", "g5", "g6"):
+            self.assertIn(unit_id, flagged)
+
+    def test_audit_broken_equations_ignores_clean_philosophy_prose(self) -> None:
+        long_text = (
+            "The philosophical dispute concerns whether instantaneous "
+            "velocity is a genuine property of an object at an instant, a "
+            "question about the metaphysics of motion rather than notation. " * 3
+        )
+        records = [
+            self.audit_record("c1", long_text, 1),
+            self.audit_record(
+                "c2",
+                "On this view the derivative dx/dt is not treated as a "
+                "primitive property of the object.",
+                2,
+            ),
+            self.audit_record(
+                "c3",
+                "The average velocity over an interval ∆t is a quotient of "
+                "differences, not a property of an instant.",
+                2,
+            ),
+            self.audit_record("c4", long_text, 3),
+        ]
+        extract = self.audit_fixture(records)
+        report = self.json_main("audit", extract)
+        self.assertEqual(report["broken_equations"], [])
+        self.assertEqual(report["unskipped_broken_equations"], [])
+        self.assertEqual(self.run_main("audit", extract, "--strict")[0], 0)
+
+    def test_audit_missing_input_exits_2(self) -> None:
+        code, _stdout, stderr = self.run_main(
+            "audit", self.temp / "no-such-blocks"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("not found", stderr)
+
     def resolve_schema(self, spec: dict, root: dict) -> dict:
         while "$ref" in spec:
             name = spec["$ref"].rsplit("/", 1)[-1]

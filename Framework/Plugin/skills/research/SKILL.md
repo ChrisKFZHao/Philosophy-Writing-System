@@ -17,8 +17,10 @@ One public skill because its six modes share one **research kernel**: source ide
 | `reconstruct` | [references/modes/reconstruct.md](references/modes/reconstruct.md) | read-only analysis; persists analysis artifacts under `Private/Bibliography/Analysis/` | `phil:research reconstruct --level <1|2|3> [--full] <text>` |
 | `evaluate` | [references/modes/evaluate.md](references/modes/evaluate.md) | read-only critique of a source or analysis artifact | `phil:research evaluate [--full] <text>` |
 | `comment` | [references/modes/comment.md](references/modes/comment.md) | read-only qualitative commentary; no bibliography or project mutation | `phil:research comment <argument or text>` |
-| `translate` | [references/modes/translate.md](references/modes/translate.md) | **write** — translations and glossaries under `Private/Bibliography/Reader/{stem}/` | `phil:research translate <KEY> --pages 12-40` |
+| `translate` | [references/modes/translate.md](references/modes/translate.md) | **write** — translations, glossaries, and figure assets under `Private/Bibliography/Reader/{stem}/` | `phil:research translate <KEY> --pages 12-40` |
 | `philosophers` | [references/modes/philosophers.md](references/modes/philosophers.md) | queue maintenance; semantic approval always explicit and source-backed | `phil:research philosophers <op>` |
+
+`translate` (including its subagent fallback) must pass the Extraction Quality Audit Gate in [references/modes/translate.md](references/modes/translate.md) before `translate.py plan`/`run` — blocking running-head/publisher-cover leakage, line-by-line fragmentation, lost figures, diagram-internal figure-label leaks (`figure_label_leaks` / `unskipped_figure_label_leaks`), and `(cid:NN)` / Unicode-math / OCR equation garbage — and must complete the universal tiny-unit sweep (`<= 18 chars`, `tiny_orphan_units`) before finalizing `reader.html`, then finish with the post-build spot check.
 
 ## Routing
 
@@ -35,7 +37,7 @@ One public skill because its six modes share one **research kernel**: source ide
 - **Citation Gate boundary**: no manuscript-facing claim bypasses `Services/citation-gate.md` (two hops: refs.md registration + verified hash-current analysis).
 - **Status vocabulary**: `full` / `partial` / `skipped` for Zotero; `verified` / `provisional` / `stale` for analyses; decisions `run` / `reuse` / `skip` in every preplan.
 - **Disclosure**: new AI-authored completions carry `[AI 补全]` per the shared runtime policy.
-- **External writes**: only `ingest` (via its services) registers sources in the library or writes to Zotero. `reconstruct` persists only its paired analysis artifacts under `Private/Bibliography/Analysis/` and their philosopher observations. `translate` writes only translations and glossaries under `Private/Bibliography/Reader/{stem}/` (plus a project glossary only when asked). `philosophers` writes only through the philosopher-db service. `evaluate` and `comment` write nothing. No mode edits manuscripts or `refs.md`.
+- **External writes**: only `ingest` (via its services) registers sources in the library or writes to Zotero. `reconstruct` persists only its paired analysis artifacts under `Private/Bibliography/Analysis/` and their philosopher observations. `translate` writes only translations, glossaries, and figure assets under `Private/Bibliography/Reader/{stem}/` (plus a project glossary only when asked). `philosophers` writes only through the philosopher-db service. `evaluate` and `comment` write nothing. No mode edits manuscripts or `refs.md`.
 
 ## Method and service loading contract
 
@@ -58,7 +60,7 @@ Apply the session-scoped policy in `Rules/runtime-compatibility.md`: on the firs
 - **Missing method/service ID in the manifest** → stop with `missing-ID <id>`; do not substitute.
 - **Source hash changed** → affected coverage is `stale`; report and rerun only the dimensions the new target requires.
 - **Zotero backend degraded** → `ingest` Steps 1–7 complete; Step 8 reports `partial`/`skipped` with a manual follow-up.
-- **No translation gateway** → `translate` falls back to a subagent that follows `Templates/Translate/system.md` and writes the same records, then runs `translate.py check`. Credentials are never printed.
+- **No translation gateway** → `translate` falls back to a subagent that follows `Templates/Translate/system.md`, must still pass the Extraction Quality Audit Gate and post-build spot check in `modes/translate.md`, writes the same records, then runs `translate.py check`. Credentials are never printed.
 - **Ambiguous mode** → one focused question; never a multi-mode sweep.
 
 ## State behavior

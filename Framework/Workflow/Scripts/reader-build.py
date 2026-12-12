@@ -24,6 +24,18 @@ TEMPLATE_REL = "Framework/Workflow/Templates/Reader/reader.html"
 PLACEHOLDER = "__READER_DATA__"
 PAGE_MARKER = re.compile(r"⟦p([^⟧]+)⟧")
 QUOTED_TITLE = re.compile(r'["“](.+?)["”]')
+INLINE_MATH_SPAN = re.compile(r"\\\([\s\S]*?\\\)|\$(?:\\.|[^$\\])+?\$")
+PARAGRAPH_KINDS = {"body", "blockquote"}
+RAW_MATH_HINT = re.compile(
+    r"\\[A-Za-z()]|[A-Za-z0-9µ∫][_^][{A-Za-z0-9(]"
+    r"|\[FORMULA-CHECK\]"
+)
+
+
+def has_raw_inline_math(text: str) -> bool:
+    """True when math notation sits outside ``$...$`` / ``\\(...\\)`` delimiters."""
+    rest = INLINE_MATH_SPAN.sub("", text)
+    return bool(RAW_MATH_HINT.search(rest)) or "$" in rest
 
 _BIBLIOGRAPHY_SCAN = None
 
@@ -67,6 +79,64 @@ def read_json(path: Path):
     if not path.is_file():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_figures(reader_dir: Path, errors: list[str],
+                 warnings: list[str], known_units: set[str]) -> list[dict]:
+    """Load and validate the optional figures.json asset manifest.
+
+    Image entries require ``src``; display equations may carry a non-empty
+    ``latex`` string (plus an optional ``number``) instead, with ``src`` kept
+    only as an optional raster fallback.
+    """
+    path = reader_dir / "figures.json"
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        errors.append("figures-invalid")
+        return []
+    if not isinstance(raw, list):
+        errors.append("figures-invalid")
+        return []
+    base = reader_dir.resolve()
+    figures: list[dict] = []
+    for index, record in enumerate(raw):
+        if not isinstance(record, dict):
+            errors.append(f"figure-invalid:{index}")
+            continue
+        figure_id = str(record.get("id") or f"index-{index}")
+        latex = record.get("latex")
+        has_latex = isinstance(latex, str) and bool(latex.strip())
+        src = record.get("src")
+        if not has_latex:
+            # Vector equations may omit src; image figures still require it.
+            if not isinstance(src, str) or not src.strip():
+                errors.append(f"figure-src-missing:{figure_id}")
+                continue
+        if isinstance(src, str) and src.strip():
+            candidate = (base / src).resolve()
+            try:
+                candidate.relative_to(base)
+            except ValueError:
+                errors.append(f"figure-src-invalid:{figure_id}")
+                continue
+            if not candidate.is_file():
+                errors.append(f"figure-src-missing:{figure_id}")
+                continue
+        after_unit = record.get("after_unit")
+        if isinstance(after_unit, str) and after_unit not in known_units:
+            warnings.append(f"figure-unit-unknown:{figure_id}")
+        figure = dict(record)
+        if has_latex:
+            figure["latex"] = latex
+        if figure.get("position") not in ("before", "after"):
+            figure["position"] = "before"
+        if figure.get("kind") not in ("figure", "equation"):
+            figure["kind"] = "equation" if has_latex else "figure"
+        figures.append(figure)
+    return figures
 
 
 def load_translations(reader_dir: Path) -> tuple[dict[str, dict], dict | None]:
@@ -337,6 +407,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
 
     blocks = read_jsonl(blocks_path)
     by_id = {block["unit_id"]: block for block in blocks}
+    figures = load_figures(reader_dir, errors, warnings, set(by_id))
     overrides = read_json(reader_dir / "reader.json") or {}
     epigraph_ids = set(overrides.get("epigraph") or [])
     flow_cfg = overrides.get("flow")
@@ -346,11 +417,17 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
         flow_cfg = flow_cfg or {}
         flow_on = set(flow_cfg.get("on") or [])
         flow_off = set(flow_cfg.get("off") or [])
-        flow_auto = flow_cfg.get("auto", False)
+        flow_auto = flow_cfg.get("auto", True)
     kind_overrides = overrides.get("kinds") or {}
+    skip_ids = set(overrides.get("skip") or [])
+    en_overrides = overrides.get("en_overrides") or {}
     page_labels = overrides.get("page_labels") or {}
     for unit_id in sorted(set(kind_overrides) - set(by_id)):
         warnings.append(f"kind-unknown:{unit_id}")
+    for unit_id in sorted(skip_ids - set(by_id)):
+        warnings.append(f"skip-unknown:{unit_id}")
+    for unit_id in sorted(set(en_overrides) - set(by_id)):
+        warnings.append(f"en-override-unknown:{unit_id}")
     for unit_id in sorted((flow_on | flow_off) - set(by_id)):
         warnings.append(f"flow-unknown:{unit_id}")
     used_labels: set[str] = set()
@@ -373,6 +450,8 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
 
     for block in blocks:
         unit_id = block["unit_id"]
+        if unit_id in skip_ids:
+            continue
         translation = translations.get(unit_id)
         if translation is None:
             continue
@@ -381,9 +460,12 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
             continue
         layout = block.get("layout") or {}
         kind = kind_overrides.get(unit_id, layout.get("kind") or "body")
-        en = insert_page_markers(block.get("text_span") or "", layout.get("page_breaks") or [],
+        raw_en = en_overrides.get(unit_id, block.get("text_span") or "")
+        en = insert_page_markers(raw_en, layout.get("page_breaks") or [],
                                  page_labels)
         zh = map_page_labels(translation.get("zh") or "", page_labels)
+        if has_raw_inline_math(zh):
+            errors.append(f"raw-inline-math:{unit_id}")
         page = (block.get("locator") or {}).get("value") or ""
         page = map_page_value(page, page_labels)
         if marker_labels(zh) != marker_labels(en):
@@ -391,9 +473,9 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
         plain_en = PAGE_MARKER.sub("", en).strip()
         prev_plain = re.sub(r"\d+$", "", PAGE_MARKER.sub("", prev_en).strip()).rstrip()
         prev_closed = bool(prev_plain) and prev_plain[-1] in ".!?;:\"'”’)"
-        auto_flow = (flow_auto and kind == "body" and prev_kind == "body"
-                     and plain_en[:1].islower() and not prev_closed)
-        flow = (kind == "body" and unit_id not in flow_off
+        auto_flow = (flow_auto and kind in PARAGRAPH_KINDS and prev_kind in PARAGRAPH_KINDS
+                     and bool(prev_plain) and not prev_closed)
+        flow = (kind in PARAGRAPH_KINDS and unit_id not in flow_off
                 and (unit_id in flow_on or auto_flow))
         if kind == "footnote":
             footnotes.append({"id": unit_id, "page": page, "en": en, "zh": zh})
@@ -409,8 +491,12 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
     for unit_id in sorted(set(translations) - set(by_id)):
         warnings.append(f"orphan-translation:{unit_id}")
     for block in blocks:
-        if "(cid:" in (block.get("text_span") or ""):
-            warnings.append(f"cid-glyphs:{block['unit_id']}")
+        uid = block["unit_id"]
+        if uid in skip_ids:
+            continue
+        effective_en = en_overrides.get(uid, block.get("text_span") or "")
+        if "(cid:" in effective_en:
+            warnings.append(f"cid-glyphs:{uid}")
 
     notes_data = read_json(reader_dir / "agent-notes.json") or {}
     notes = (notes_data.get("notes") or []) if isinstance(notes_data, dict) else []
@@ -456,7 +542,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
     }
     footnote_notes = build_footnote_notes(footnotes, footnote_kinds)
     data = {"meta": meta, "units": units, "footnotes": footnotes,
-            "footnote_notes": footnote_notes,
+            "footnote_notes": footnote_notes, "figures": figures,
             "notes": notes, "user_notes": user_notes}
 
     html: str | None = None
@@ -477,6 +563,7 @@ def build(root: Path, stem: str, out_path: Path) -> tuple[dict, str | None]:
         "flow_units": sum(1 for unit in units if unit["flow"]),
         "footnotes": len(footnotes),
         "footnote_notes": len(footnote_notes),
+        "figures": len(figures),
         "notes": len(notes),
         "user_notes": len(user_notes),
         "errors": errors,

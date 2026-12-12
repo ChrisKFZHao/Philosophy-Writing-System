@@ -48,28 +48,72 @@ header.mast { grid-column: 1 / -1; display: grid; grid-template-columns: var(--l
 
 .section-open { margin: 0 0 2.6rem; text-align: center; font-size: 13px; letter-spacing: .6em; color: var(--faint); }
 
-/* Paragraphs: a .para groups the extraction units that belong to one printed paragraph */
+/* Mixed-in figures and equation snapshots: paper plate keeps black line art readable at night */
+.doc-figure { margin: 2.1rem 0 2.3rem; text-align: center; }
+.doc-figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; padding: 1rem;
+  background: #fbf8f0; border: 1px solid var(--hair); border-radius: 2px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .04); }
+.doc-figure figcaption { margin: .72rem auto 0; max-width: 34em; font: .88em/1.75 var(--serif);
+  color: var(--soft); text-align: left; letter-spacing: .01em; }
+.doc-figure .cap-en { display: block; margin-top: .22rem; font: italic .82em/1.65 var(--latin);
+  color: var(--faint); }
+.doc-figure.kind-equation img { max-width: min(100%, 36rem); }
+body.night .doc-figure img { background: #f4efe3; border-color: #3b3730;
+  filter: brightness(.97) contrast(1.04); }
+body.night .doc-figure figcaption { color: var(--soft); }
+
+/* Display equations: vector KaTeX typeset directly on the paper, inheriting ink; no bitmap plate */
+.doc-figure.doc-equation { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  column-gap: .9rem; margin: 1.9rem 0 2.1rem; padding: 0; color: var(--ink); background: transparent;
+  text-align: left; border: 0; box-shadow: none; }
+.doc-figure.doc-equation:not(:has(.eq-number)) { grid-template-columns: minmax(0, 1fr); }
+.doc-equation .eq-katex { min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden;
+  -webkit-overflow-scrolling: touch; color: var(--ink); font-size: 1.05em; line-height: 1.5; padding: .15rem 0; }
+.doc-equation .eq-katex .katex-display { margin: .1em 0; }
+.doc-equation .eq-katex .katex { color: inherit; }
+.doc-equation .eq-number { grid-column: 2; justify-self: end; padding-left: .35rem; text-align: right;
+  font: .9em/1.5 var(--latin); color: var(--soft); letter-spacing: .02em; white-space: nowrap; }
+.doc-equation figcaption { grid-column: 1 / -1; }
+.doc-equation .eq-fallback { display: block; margin: .2rem 0; padding: .5rem .7rem; overflow-x: auto;
+  font: .86em/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink);
+  white-space: pre-wrap; word-break: break-word; background: transparent; }
+.doc-equation .eq-fallback-img { margin-top: .5rem; }
+
+/* Inline math: KaTeX typeset in the running text, inheriting the prose colour */
+.math-inline { white-space: normal; }
+.math-inline .katex { font-size: 1.04em; color: inherit; }
+.math-inline .katex-display { margin: 0; display: inline; }
+.math-fallback { font: .86em/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--ink); white-space: pre-wrap; word-break: break-word; }
+
+/* Paragraphs: a .para groups the extraction units that belong to one printed paragraph.
+   Chinese units stay inline inside .para-zh (annotation offsets unchanged); the joined
+   English of the whole paragraph lives in the sibling .para-en. */
 .para { position: relative; margin: 0 0 1.05em; text-align: justify; }
 .unit { position: static; }
-.para > .unit { display: inline; }
-.para > .unit .zh { display: inline; }
+.para-zh { display: block; }
+.para-zh > .unit { display: inline; }
+.para-zh > .unit > .zh { display: inline; }
 .unit .zh { cursor: pointer; transition: color .2s; }
 .unit .zh:hover { color: color-mix(in srgb, var(--ink) 88%, var(--accent)); }
-.para > .unit.kind-blockquote, .para > .unit.kind-blockquote .zh { display: block; }
-.unit.kind-blockquote .zh, .unit.kind-blockquote .en { margin-left: 2em; font-size: .92em; color: var(--soft); }
-.para > .unit.kind-heading, .para > .unit.kind-heading .zh { display: block; }
-.unit.kind-heading .zh { font-weight: 600; text-align: center; letter-spacing: .15em; }
-.para > .unit.epigraph, .para > .unit.epigraph .zh { display: block; }
-.unit.epigraph .zh { text-align: right; font-size: .92em; color: var(--soft); letter-spacing: .05em; }
-.para:has(.epigraph) { margin-bottom: 2.4em; }
-.unit .en { display: none; margin: .55em 0 .5em; padding-left: 1.1em; border-left: 1px solid var(--hair); font: .84em/1.75 var(--latin); color: var(--soft); text-align: left; hyphens: auto; }
-.unit.open .en { display: block; animation: fade .3s ease-out; }
+.para-en { display: none; margin: .55em 0 .5em; padding-left: 1.1em; border-left: 1px solid var(--hair); font: .84em/1.75 var(--latin); color: var(--soft); text-align: left; hyphens: auto; }
+.para.open .para-en { display: block; animation: fade .3s ease-out; }
+.para.kind-blockquote .para-zh, .para.kind-blockquote .para-en { margin-left: 2em; font-size: .92em; color: var(--soft); }
+.para.kind-heading .para-zh { font-weight: 600; text-align: center; letter-spacing: .15em; }
+.para.kind-heading .para-en { text-align: center; border-left: 0; padding-left: 0; font-style: italic; }
+.para.epigraph .para-zh, .para.epigraph .para-en { text-align: right; font-size: .92em; color: var(--soft); letter-spacing: .05em; }
+.para.epigraph { margin-bottom: 2.4em; }
+.para-en .pb::after { display: none; }
+.fns .unit .en { display: none; margin: .55em 0 .5em; padding-left: 1.1em; border-left: 1px solid var(--hair); font: .84em/1.75 var(--latin); color: var(--soft); text-align: left; hyphens: auto; }
+.fns .unit.open .en { display: block; animation: fade .3s ease-out; }
 @keyframes fade { from { opacity: 0; } }
 body.parallel .page { --measure: 60em; }
-body.parallel .para { display: block; }
-body.parallel .unit { display: grid; grid-template-columns: 1fr 1fr; column-gap: 2.2rem; }
-body.parallel .unit .en { display: block; margin: 0; animation: none; }
-body.parallel .unit .zh { cursor: text; }
+body.parallel .para { display: grid; grid-template-columns: 1fr 1fr; column-gap: 2.2rem; align-items: start; }
+body.parallel .para .para-en { display: block; margin: 0; animation: none; }
+body.parallel .para .unit .zh { cursor: text; }
+body.parallel .para > .note { grid-column: 1 / -1; }
+body.parallel .fns .unit { display: grid; grid-template-columns: 1fr 1fr; column-gap: 2.2rem; align-items: start; }
+body.parallel .fns .unit .en { display: block; margin: 0; animation: none; }
 
 /* Page numbers: old-style figures in the left margin; a faint hairline where a page turns mid-paragraph */
 .pb { display: inline-block; width: 0; height: 0; vertical-align: baseline; }
@@ -79,7 +123,7 @@ body.parallel .unit .zh { cursor: text; }
 .pb.start { width: 0; }
 .pb.start::before { display: none; }
 .unit .en .pb::after { display: none; }
-sup.fn { font: .6em/0 var(--latin); color: var(--accent); cursor: pointer; padding: 0 .08em; }
+sup.fn { font: .68em/1 var(--latin); color: var(--accent); cursor: pointer; padding: 0 .1em; vertical-align: super; }
 
 /* Anchors */
 .anchor { text-decoration: underline 1px color-mix(in srgb, var(--accent) 45%, transparent); text-underline-offset: .32em; cursor: help; transition: background-color .2s; }
@@ -126,8 +170,8 @@ body.no-notes .note:not(.user) { opacity: 0; pointer-events: none; }
 .addnote:hover { color: var(--mine); border-color: var(--mine); }
 .mast .howto { margin-top: .5rem; font-size: 12.5px; line-height: 1.8; color: var(--faint); letter-spacing: .03em; }
 
-/* Footnote kinds: citation-only notes stay hidden unless 引注 is on */
-body:not(.show-cites) sup.fn.fn-cite, body:not(.show-cites) .fns .fn-minor { display: none; }
+/* Footnote kinds: call markers always render; citation-only endnote entries stay folded unless 引注 is on */
+body:not(.show-cites) .fns .fn-minor { display: none; }
 .fns .lead { margin: -.6rem 0 1.4rem; font-size: 12px; color: var(--faint); letter-spacing: .03em; }
 .fns .no { font: 11px var(--latin); color: var(--accent); margin-right: .7em; }
 .fns .kind { font-size: 10.5px; letter-spacing: .2em; color: var(--faint); margin-left: .6em; }
@@ -164,12 +208,35 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
 }
 @media print { .bar, .pop { display: none; } }
 </style>
+<script>
+/* Load the local KaTeX runtime: /vendor/katex/ when served, relative path when the page is opened as file://. */
+(function () {
+  "use strict";
+  var base = (location.protocol === "file:")
+    ? "../../../../Framework/Workflow/Templates/Reader/vendor/katex/"
+    : "/vendor/katex/";
+  var link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = base + "katex.min.css";
+  document.head.appendChild(link);
+  var script = document.createElement("script");
+  script.src = base + "katex.min.js";
+  script.onload = function () {
+    window.__katexReady = true;
+    if (typeof window.__renderReaderEquations === "function") window.__renderReaderEquations();
+  };
+  script.onerror = function () {
+    if (typeof window.__renderReaderEquations === "function") window.__renderReaderEquations();
+  };
+  document.head.appendChild(script);
+})();
+</script>
 </head>
 <body>
 <div class="bar" role="toolbar">
   <button id="b-mode" aria-pressed="false" title="译文与原文左右对照">对照</button>
   <button id="b-notes" aria-pressed="true" title="显示或隐藏页边注">旁注</button>
-  <button id="b-cites" aria-pressed="false" title="显示只有出处的引用性注释">引注</button>
+  <button id="b-cites" aria-pressed="false" title="展开或折叠只注出处的引用性原注">引注</button>
   <button id="b-night" aria-pressed="false" title="夜读">夜读</button>
   <span class="sep"></span>
   <button id="b-smaller" title="缩小字号">A−</button>
@@ -196,11 +263,86 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
   const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const PB = /⟦p([^⟧]+)⟧/g, FN = /\[(\d{1,3})\]/g;
 
-  // ---- text rendering: page markers, note markers, agent-note anchors ----
-  function inline(raw, lang) {
+  // ---- text rendering: page markers, note markers, agent-note anchors, inline math ----
+  function plainText(raw, lang) {
     let html = esc(raw).replace(PB, (_, p) => `<span class="pb" data-page="${esc(p)}"></span>`);
     if (lang === "zh") html = html.replace(FN, (_, n) => `<sup class="fn" data-n="${n}">${n}</sup>`);
     return html;
+  }
+  function inline(raw, lang) {
+    const text = raw || "";
+    const re = /\\\(([\s\S]*?)\\\)|\$((?:\\.|[^$\\])+?)\$/g;
+    let out = "", last = 0, m;
+    while ((m = re.exec(text))) {
+      out += plainText(text.slice(last, m.index), lang);
+      const latex = m[1] !== undefined ? m[1] : m[2];
+      out += `<span class="math-inline" data-latex="${esc(latex)}"></span>`;
+      last = re.lastIndex;
+    }
+    return out + plainText(text.slice(last), lang);
+  }
+  // ---- join the English fragments of one printed paragraph ----
+  // Normalise boundary spacing, keep genuine compound hyphens, and strip PDF
+  // soft line-break hyphens (pro- + posals => proposals), while page markers ⟦p…⟧
+  // survive for inline() to turn into hidden .pb spans inside .para-en.
+  function joinEnglish(parts) {
+    const PB_TAIL = /(?:⟦p[^⟧]*⟧)+$/;
+    const PB_HEAD = /^(?:⟦p[^⟧]*⟧)*/;
+    // Trailing tokens that form genuine compounds when a line breaks at their hyphen.
+    const KEEP = new Set([
+      "anti", "non", "self", "well", "at", "time", "space", "intrinsic",
+      "counter", "semi", "quasi", "pseudo", "first", "second", "third",
+      "one", "two", "three", "four", "so", "all", "high", "low", "short",
+      "long", "half", "full", "zero", "real", "world", "state", "rate",
+      "path", "law", "truth", "fact", "theory", "cross", "over", "under",
+      "multi", "sub", "pre", "post", "co", "meta", "point", "mechanics",
+      "something",
+    ]);
+    // Prefixes in KEEP that are also ordinary word beginnings; these continuations
+    // are soft hyphenation, not compounds (pre- + ferred => preferred).
+    const SOFT = {
+      at: ["tempt"], pre: ["cis", "fer", "sup"], sub: ["tle", "junc"],
+      state: ["ment"], meta: ["phys"],
+    };
+    const FUNCTION_WORD = new Set([
+      "by", "at", "from", "to", "of", "in", "on", "for", "with", "and",
+      "or", "the", "a", "an",
+    ]);
+    const CLOSING = ",.;:?!)]'”";
+    let out = "";
+    for (const part of parts) {
+      const next = String(part == null ? "" : part).trim();
+      if (!next) continue;
+      if (!out) { out = next; continue; }
+      const tail = out.match(PB_TAIL);
+      const tailMarkers = tail ? tail[0] : "";
+      const core = tailMarkers ? out.slice(0, -tailMarkers.length) : out;
+      const nextSig = next.replace(PB_HEAD, "");
+      const head = core.match(/([A-Za-z]+(?:-[A-Za-z]+)*)-$/);
+      if (head) {
+        const token = head[1];
+        if (/^[a-z]/.test(nextSig)) {
+          const low = token.toLowerCase();
+          let keep = false;
+          if (low.includes("-")) {
+            const last = low.split("-").pop();
+            keep = KEEP.has(last) || FUNCTION_WORD.has(last);
+          } else if (KEEP.has(low)) {
+            const soft = SOFT[low];
+            keep = !(soft && soft.some(prefix => nextSig.startsWith(prefix)));
+          }
+          out = keep ? core + tailMarkers + next
+                     : core.slice(0, -1) + tailMarkers + next;
+        } else {
+          out = core + tailMarkers + next;
+        }
+        continue;
+      }
+      if (core.endsWith(" -") || core.endsWith("--")) { out = out + " " + next; continue; }
+      if (core.endsWith("-")) { out = core + tailMarkers + next; continue; }
+      out = CLOSING.includes(nextSig.charAt(0)) ? out + next : out + " " + next;
+    }
+    return out;
   }
   function renderZh(raw, anchors) {
     const spans = [];
@@ -228,21 +370,130 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
       <div class="en-title">${esc(m.title)}</div>
       <div class="byline"><b>${esc(m.author_zh || m.author)}</b>${m.author_zh ? "（" + esc(m.author) + "）" : ""}</div>
       <div class="colophon">${esc(m.colophon || "")}</div>
-      <div class="howto">点一段，展开原文；点下划线，看对应的旁注；鼠标停在注号上，可读原注（只注出处的注号默认隐藏，点“引注”显示）。选中文字可以高亮、批注或标为想法；鼠标移到段落上，点右侧的 ＋ 可给整段写批注。<span id="howto-store">批注存在本机浏览器里，用“导出批注”存成 user-notes.json。</span></div>
+      <div class="howto">点一段，展开原文；点下划线，看对应的旁注；鼠标停在注号上，可读原注；点注号跳到原注（只注出处的原注默认折叠，点右上角“引注”展开）。选中文字可以高亮、批注或标为想法；鼠标移到段落上，点右侧的 ＋ 可给整段写批注。<span id="howto-store">批注存在本机浏览器里，用“导出批注”存成 user-notes.json。</span></div>
     </div>`;
   document.title = (m.title_zh || m.title) + " · 阅读页";
+
+  // ---- figures attached to units (optional figures.json protocol) ----
+  // Diagrams keep their PNG; display equations render as vector KaTeX from "latex".
+  const figuresByUnit = new Map();
+  const hasText = value => typeof value === "string" && value.trim() !== "";
+  const hasLatex = f => hasText(f && f.latex);
+  for (const f of data.figures || []) {
+    if (!f || !f.after_unit || (!f.src && !hasLatex(f))) continue;
+    if (!figuresByUnit.has(f.after_unit)) figuresByUnit.set(f.after_unit, { before: [], after: [] });
+    const bucket = f.position === "after" ? "after" : "before";
+    figuresByUnit.get(f.after_unit)[bucket].push(f);
+  }
+  function equationFallback(el) {
+    const latex = el.dataset.latex || "";
+    const src = el.dataset.src || "";
+    el.innerHTML = `<code class="eq-fallback">${esc(latex)}</code>` +
+      (src ? `<img class="eq-fallback-img" src="${esc(src)}" loading="lazy" alt="${esc(latex)}">` : "");
+  }
+  function renderEquations() {
+    const nodes = document.querySelectorAll(".eq-katex");
+    if (!nodes.length) return;
+    if (!window.katex || typeof window.katex.render !== "function") {
+      nodes.forEach(el => { if (!el.dataset.eqRendered) equationFallback(el); });
+      return;
+    }
+    nodes.forEach(el => {
+      if (el.dataset.eqRendered) return;
+      const fig = { latex: el.dataset.latex || "" };
+      try {
+        window.katex.render(fig.latex, el, { displayMode: true, throwOnError: false, strict: "ignore" });
+        el.dataset.eqRendered = "ok";
+      } catch (err) {
+        el.dataset.eqRendered = "error";
+        equationFallback(el);
+      }
+    });
+  }
+  function renderInlineMath(root) {
+    const nodes = (root || document).querySelectorAll(".math-inline");
+    nodes.forEach(el => {
+      if (el.dataset.mathRendered) return;
+      const latex = el.dataset.latex || "";
+      if (!window.katex || typeof window.katex.render !== "function") {
+        el.textContent = latex;
+        return;
+      }
+      try {
+        window.katex.render(latex, el, { displayMode: false, throwOnError: false, strict: "ignore" });
+        el.dataset.mathRendered = "ok";
+      } catch (err) {
+        el.innerHTML = `<code class="math-fallback">${esc(latex)}</code>`;
+        el.dataset.mathRendered = "error";
+      }
+    });
+  }
+  function renderAllMath(root) {
+    renderEquations();
+    renderInlineMath(root || document);
+  }
+  window.__renderReaderEquations = () => renderAllMath(document);
+  // LaTeX figure markup: <figure class="doc-figure doc-equation"><div class="eq-katex" data-latex="..."></div><span class="eq-number">(1)</span><figcaption>...</figcaption></figure>
+  function figureEl(f) {
+    const fig = document.createElement("figure");
+    if (hasLatex(f)) {
+      fig.className = "doc-figure doc-equation";
+      if (f.id) fig.dataset.figure = f.id;
+      const eq = document.createElement("div");
+      eq.className = "eq-katex";
+      eq.setAttribute("data-latex", String(f.latex));
+      if (hasText(f.src)) eq.setAttribute("data-src", String(f.src));
+      fig.appendChild(eq);
+      if (hasText(f.number)) {
+        const num = document.createElement("span");
+        num.className = "eq-number";
+        num.textContent = String(f.number);
+        fig.appendChild(num);
+      }
+      const zh = hasText(f.caption_zh) ? `<span class="cap-zh">${esc(String(f.caption_zh))}</span>` : "";
+      const en = hasText(f.caption_en) ? `<span class="cap-en" lang="en">${esc(String(f.caption_en))}</span>` : "";
+      if (zh || en) fig.insertAdjacentHTML("beforeend", `<figcaption>${zh}${en}</figcaption>`);
+      equationFallback(eq);
+      return fig;
+    }
+    fig.className = "doc-figure kind-" + (f.kind === "equation" ? "equation" : "figure");
+    if (f.id) fig.dataset.figure = f.id;
+    const alt = f.alt || f.caption_en || f.caption_zh || f.id || "figure";
+    const zh = f.caption_zh ? `<span class="cap-zh">${esc(String(f.caption_zh))}</span>` : "";
+    const en = f.caption_en ? `<span class="cap-en" lang="en">${esc(String(f.caption_en))}</span>` : "";
+    fig.innerHTML = `<img src="${esc(String(f.src))}" loading="lazy" alt="${esc(String(alt))}">` +
+      ((zh || en) ? `<figcaption>${zh}${en}</figcaption>` : "");
+    return fig;
+  }
 
   // ---- units ----
   const notesByUnit = {};
   for (const n of data.notes || []) (notesByUnit[n.unit_id] ||= []).push(n);
   if (m.section_label) page.insertAdjacentHTML("beforeend", `<div class="section-open">${esc(m.section_label)}</div>`);
-  let lastPage = null, para = null;
+  let lastPage = null, para = null, paraZh = null, paraEn = null, enParts = [];
+  function closePara() {
+    if (paraEn) paraEn.innerHTML = inline(joinEnglish(enParts), "en");
+  }
   for (const u of data.units) {
+    const attached = figuresByUnit.get(u.id) || { before: [], after: [] };
     if (!para || !u.flow) {
+      closePara();
       para = document.createElement("div");
-      para.className = "para";
+      para.className = "para kind-" + u.kind + (u.epigraph ? " epigraph" : "");
+      paraZh = document.createElement("div");
+      paraZh.className = "para-zh";
+      paraEn = document.createElement("div");
+      paraEn.className = "para-en";
+      paraEn.lang = "en";
+      para.appendChild(paraZh);
+      para.appendChild(paraEn);
       page.appendChild(para);
+      enParts = [];
+    } else {
+      if (!para.classList.contains("kind-" + u.kind)) para.classList.add("kind-" + u.kind);
+      if (u.epigraph) para.classList.add("epigraph");
     }
+    for (const f of attached.before) page.insertBefore(figureEl(f), para);
     const el = document.createElement("span");
     el.className = "unit kind-" + u.kind + (u.epigraph ? " epigraph" : "") + (u.flow ? " flow" : "");
     el.id = u.id;
@@ -250,9 +501,12 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
     const [startPage, ...rest] = String(u.page).split("-");
     if (startPage !== lastPage) zh = `<span class="pb start" data-page="${esc(startPage)}"></span>` + zh;
     lastPage = rest.length ? rest[rest.length - 1] : startPage;
-    el.innerHTML = `<span class="zh" lang="zh-CN">${zh}</span><span class="en" lang="en">${inline(u.en, "en")}</span>`;
-    para.appendChild(el);
+    el.innerHTML = `<span class="zh" lang="zh-CN">${zh}</span>`;
+    paraZh.appendChild(el);  // direct append: no whitespace text nodes between units
+    enParts.push(typeof u.en === "string" ? u.en : "");
+    for (const f of attached.after) page.appendChild(figureEl(f));
   }
+  closePara();
   const KIND_FN = { citation: "引用", acknowledgement: "致谢", other: "其他", substantive: "" };
   const fnList = data.footnote_notes || null;
   if (fnList && fnList.length) {
@@ -537,6 +791,7 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
     tip.innerHTML = `<div class="h">注 ${esc(n)}${kind}${at ? `<span>p. ${esc(at.page)}</span>` : ""}</div>` +
       (at ? (z ? `<div class="z">${inline(z.text, "zh")}</div>` : "") + (e ? `<div class="e">${inline(e.text, "en")}</div>` : "")
           : `<div class="z miss">此注不在本次摘录的页面内。</div>`);
+    renderInlineMath(tip);
     tip.classList.add("show");
     const r = sup.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
     const left = Math.min(Math.max(12, r.left + r.width / 2 - w / 2), innerWidth - w - 12);
@@ -572,12 +827,22 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
       return;
     }
     const fn = e.target.closest("sup.fn");
-    if (fn) { if ($("#fns")) $("#fns").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    if (fn) {
+      // Jump to this exact note; open the citation-only entries if it is one.
+      if (fn.classList.contains("fn-cite") && !prefs.cites) { prefs.cites = true; apply(); }
+      const entry = fnList && fnList.find(x => String(x.n) === String(fn.dataset.n));
+      const target = entry ? document.getElementById(`${entry.unit}:n${entry.n}`) : null;
+      const landing = target || $("#fns");
+      if (landing) landing.scrollIntoView({ behavior: "smooth", block: target ? "center" : "start" });
+      return;
+    }
     activate(null);
     const zh = e.target.closest(".zh");
     if (!zh || document.body.classList.contains("parallel")) return;
     if (!getSelection().isCollapsed) return;
-    zh.parentElement.classList.toggle("open"); layout();
+    const paraEl = zh.closest(".para");
+    (paraEl || zh.parentElement).classList.toggle("open");
+    layout();
   });
 
   // ---- gutter ＋: a note on the whole paragraph ----
@@ -647,7 +912,7 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
   if (wanted.has("night")) prefs.night = true;
   if (wanted.has("day")) prefs.night = false;
   if (wanted.has("parallel")) prefs.parallel = true;
-  if (wanted.has("open")) document.querySelectorAll(".unit").forEach(u => u.classList.add("open"));
+  if (wanted.has("open")) document.querySelectorAll(".para, .fns .unit").forEach(el => el.classList.add("open"));
   function apply() {
     document.body.classList.toggle("night", prefs.night);
     document.body.classList.toggle("no-notes", !prefs.notes);
@@ -700,6 +965,7 @@ footer.end .mark { display: block; width: 2.5rem; height: 1px; margin: 0 auto 1.
   });
 
   apply(); rebuildUser();
+  renderAllMath(document);
   initServer();
   const linked = [...wanted].find(w => w.startsWith("note="));
   if (linked) requestAnimationFrame(() => activate(linked.slice(5), "card"));

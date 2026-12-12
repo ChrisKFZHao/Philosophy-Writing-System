@@ -44,6 +44,11 @@ PROJECTS_REL = "Private/Projects"
 SHARED_GLOSSARY_REL = "Shared/Glossary"
 TRANSLATION_GLOB = "translation*.jsonl"
 PAGE_MARKER = re.compile(r"⟦p([^⟧]+)⟧")
+UNIT_BREAK = re.compile(r"⟦u(\d+)⟧")
+PARAGRAPH_KINDS = {"body", "blockquote"}
+MAX_GROUP_CHARS = 9000
+MAX_GROUP_UNITS = 24
+CLOSED_TAIL = ".!?;:…\"”’'）)]"
 SECTION_NUMERAL = re.compile(r"^(?:[IVXLCDM]+|\d+)[.)]?$", re.IGNORECASE)
 REFERENCES_HEADING = re.compile(r"^(?:references|bibliography|works cited)\.?$",
                                 re.IGNORECASE)
@@ -237,6 +242,82 @@ def select_units(blocks: list[dict], *, pages: tuple[str, str] | None = None,
             continue
         selected.append(block)
     return selected
+
+
+# ---------------------------------------------------------------------------
+# Paragraph assembly: adjacent extraction fragments of one printed paragraph
+# ---------------------------------------------------------------------------
+
+def _plain_source(block: dict) -> str:
+    return PAGE_MARKER.sub("", normalize_ligatures(block_text(block))).strip()
+
+
+def is_paragraph_continuation(previous: dict, current: dict) -> bool:
+    """True when ``current`` continues the same printed paragraph as ``previous``."""
+    if block_kind(previous) not in PARAGRAPH_KINDS:
+        return False
+    if block_kind(current) not in PARAGRAPH_KINDS:
+        return False
+    tail = re.sub(r"\d+$", "", _plain_source(previous)).rstrip()
+    return bool(tail) and tail[-1] not in CLOSED_TAIL
+
+
+def group_paragraph_units(todo: list[dict], positions: dict[str, int],
+                          blocks: list[dict] | None = None) -> list[list[dict]]:
+    """Assemble adjacent todo units that belong to one printed paragraph.
+
+    Only footnotes may sit between the fragments of one printed paragraph (the
+    PDF lists page footnotes before the next-page continuation). Cached or
+    verbatim prose between the fragments breaks the group, and headings break it.
+    Evidence units and their hashes stay unchanged for citations and annotations;
+    only the model call is paragraph-sized, with unit boundary markers sent back.
+    """
+    groups: list[list[dict]] = []
+    current: list[dict] = []
+    size = 0
+
+    def flush() -> None:
+        nonlocal current, size
+        if current:
+            groups.append(current)
+        current = []
+        size = 0
+
+    for block in todo:
+        kind = block_kind(block)
+        if kind not in PARAGRAPH_KINDS:
+            if kind != "footnote":
+                flush()
+                groups.append([block])
+            else:
+                groups.append([block])
+            continue
+        length = len(block_text(block))
+        if current:
+            previous_position = positions.get(current[-1]["unit_id"], -9)
+            current_position = positions.get(block["unit_id"], -9)
+            if blocks is None:
+                bridged = current_position == previous_position + 1
+            elif current_position > previous_position:
+                bridged = True
+                for middle in blocks[previous_position + 1:current_position]:
+                    if block_kind(middle) != "footnote":
+                        bridged = False
+                        break
+            else:
+                bridged = False
+            fits = (len(current) < MAX_GROUP_UNITS
+                    and size + length <= MAX_GROUP_CHARS)
+            if not (bridged and fits and is_paragraph_continuation(current[-1], block)):
+                flush()
+        if not current:
+            current = [block]
+            size = length
+        else:
+            current.append(block)
+            size += length
+    flush()
+    return groups
 
 
 # ---------------------------------------------------------------------------
@@ -468,6 +549,72 @@ def build_messages(block: dict, index: int, blocks: list[dict], cache: dict[str,
     lines.append("")
     lines.append("待译原文：")
     lines.append(text)
+    return [{"role": "user", "content": "\n".join(lines).strip()}]
+
+
+def marked_source(block: dict) -> str:
+    return normalize_ligatures(insert_page_markers(
+        block_text(block), (block.get("layout") or {}).get("page_breaks") or []))
+
+
+def build_group_messages(group: list[dict], blocks: list[dict], cache: dict[str, dict],
+                         entries: list[dict], first_map: dict[str, int],
+                         doc_line: str, positions: dict[str, int]) -> list[dict]:
+    """Build one message for a whole printed paragraph split across units."""
+    first_pos = positions[group[0]["unit_id"]]
+    last_pos = positions[group[-1]["unit_id"]]
+    lines: list[str] = []
+    if doc_line:
+        lines.append(f"文献：{doc_line}")
+        lines.append("")
+    if first_pos > 0:
+        previous = blocks[first_pos - 1]
+        source = normalize_ligatures(
+            context_excerpt(block_text(previous), 1200, leading=False))
+        if source:
+            lines.append("[不要翻译] 上一段原文（节选）：")
+            lines.append(source)
+            lines.append("")
+        cached = cache.get(previous.get("unit_id"))
+        if cached and cached.get("unit_sha256") == block_hash(previous):
+            zh = (cached.get("zh") or "").strip()
+            if zh:
+                lines.append("[不要翻译] 上一段译文：")
+                lines.append(zh)
+                lines.append("")
+    if last_pos + 1 < len(blocks):
+        source = normalize_ligatures(
+            context_excerpt(block_text(blocks[last_pos + 1]), 600, leading=True))
+        if source:
+            lines.append("[不要翻译] 下一段原文（节选）：")
+            lines.append(source)
+            lines.append("")
+
+    kinds = sorted({block_kind(block) for block in group})
+    lines.append(f"本段由 {len(group)} 个相邻译文单元组成（类型：{'、'.join(kinds)}）。"
+                 "这些单元是同一印刷段落在抽取时被切开的片段：先把它们拼成一个连贯自然段，"
+                 "通读整段的结构与指代之后再整体翻译，译成前后衔接的一整段中文，"
+                 "不要逐单元孤立翻译或重复主语。")
+    lines.append("原文中的 ⟦u1⟧、⟦u2⟧……是单元边界标记：译文必须在对应边界的位置"
+                 "原样保留每一个标记且恰好一次，不得增删、移动、改写或翻译标记；"
+                 "每个单元的页码标记 ⟦p…⟧ 也照常保留在该单元的译文中。")
+    group_positions = {positions[block["unit_id"]] for block in group}
+    occurring = term_occurrences("\n".join(block_text(block) for block in group), entries)
+    lines.append("本段出现的术语（只有标注（首次出现）的条目才加英文括注，其余一律不加）：")
+    if occurring:
+        for entry in occurring:
+            is_first = first_map.get(entry["en"].lower()) in group_positions
+            marker = ("（首次出现，须在中文后括注英文）" if is_first
+                      else "（非首次出现，不加英文括注）")
+            lines.append(f"- {entry['en']} → {entry['zh']}{marker}")
+    else:
+        lines.append("- （无）")
+    lines.append("")
+    lines.append("待译原文（含单元边界标记）：")
+    for index, block in enumerate(group):
+        if index:
+            lines.append(f"⟦u{index}⟧")
+        lines.append(marked_source(block))
     return [{"role": "user", "content": "\n".join(lines).strip()}]
 
 
@@ -765,6 +912,81 @@ def translate_unit(block: dict, messages: list[dict], system: list[dict],
     return zh, flags
 
 
+def split_group_translation(zh: str, count: int) -> list[str] | None:
+    """Split a grouped translation back at the ⟦uK⟧ unit boundary markers."""
+    if count <= 1:
+        return [zh.strip()] if "⟦u" not in zh else None
+    matches = list(UNIT_BREAK.finditer(zh))
+    if [match.group(1) for match in matches] != [str(i) for i in range(1, count)]:
+        return None
+    parts: list[str] = []
+    last = 0
+    for match in matches:
+        part = zh[last:match.start()].strip()
+        if not part:
+            return None
+        parts.append(part)
+        last = match.end()
+    tail = zh[last:].strip()
+    if not tail or any("⟦u" in part for part in parts) or "⟦u" in tail:
+        return None
+    parts.append(tail)
+    return parts
+
+
+def translate_group(group: list[dict], messages: list[dict], system: list[dict],
+                    model: str, entries: list[dict],
+                    usage_log: list[dict] | None = None) -> list[tuple[dict, str, list[dict]]]:
+    """Translate one printed paragraph and split it back onto its evidence units."""
+    total = sum(len(block_text(block)) for block in group)
+    max_tokens = THINKING_BUDGET + max(2048, total)
+    marker_instruction = ("；".join(f"⟦u{i}⟧" for i in range(1, len(group)))
+                          + " 等单元边界标记必须原样保留，每个恰好一次")
+    raw = complete(system, messages, model, max_tokens, usage_log)
+    parts = split_group_translation(raw, len(group))
+    if parts is None:
+        repair = messages + [
+            {"role": "assistant", "content": raw},
+            {"role": "user",
+             "content": f"译文丢失或改动了单元边界标记（{marker_instruction}）。"
+                        "保留每个单元原有边界位置，只输出修正后的完整译文。"},
+        ]
+        repaired = complete(system, repair, model, max_tokens, usage_log)
+        parts = split_group_translation(repaired, len(group))
+        if parts is None:
+            ids = ", ".join(block["unit_id"] for block in group)
+            raise TranslateError(f"unit boundary markers missing in translated paragraph: {ids}")
+    translated: list[tuple[dict, str, list[dict]]] = []
+    for block, zh in zip(group, parts):
+        zh = normalize_footnote_numbers(zh, block, block_text(block))
+        translated.append((block, zh, qa_unit(block, zh, entries)))
+    problems = []
+    for block, _zh, flags in translated:
+        errors = [flag for flag in flags if flag["level"] == "error"]
+        if errors:
+            detail = "；".join(f"{flag['code']}: {flag['detail']}" for flag in errors)
+            problems.append(f"单元 {block['unit_id']}：{detail}")
+    if problems:
+        assembled = "\n".join(
+            f"⟦u{i}⟧\n{zh}" if i else zh
+            for i, (_block, zh, _flags) in enumerate(translated))
+        repair = messages + [
+            {"role": "assistant", "content": assembled},
+            {"role": "user",
+             "content": "译文有以下问题：" + "；".join(problems)
+                        + f"。只输出修正后的完整译文，并保留所有单元边界标记（{marker_instruction}）。"},
+        ]
+        repaired = complete(system, repair, model, max_tokens, usage_log)
+        new_parts = split_group_translation(repaired, len(group))
+        if new_parts is not None:
+            retranslated = []
+            for block, zh in zip(group, new_parts):
+                zh = normalize_footnote_numbers(zh, block, block_text(block))
+                retranslated.append((block, zh, qa_unit(block, zh, entries)))
+            translated = retranslated
+    return translated
+
+
 # ---------------------------------------------------------------------------
 # Cache and output
 # ---------------------------------------------------------------------------
@@ -981,13 +1203,14 @@ INPUT_OVERHEAD_TOKENS = 1500
 OUTPUT_OVERHEAD_TOKENS = 4000
 
 
-def estimate_text(state: dict) -> str:
+def estimate_text(state: dict, calls: int | None = None) -> str:
     characters = sum(len(block_text(block)) for block in state["todo"])
-    calls = len(state["todo"])
+    calls = len(state["todo"]) if calls is None else calls
     source_tokens = characters // 4
     input_tokens = source_tokens * 3 + calls * INPUT_OVERHEAD_TOKENS
     output_tokens = source_tokens * 2 + calls * OUTPUT_OVERHEAD_TOKENS
-    return (f"to translate: {calls} units, {characters} source characters "
+    return (f"to translate: {len(state['todo'])} units in {calls} paragraph calls, "
+            f"{characters} source characters "
             f"(~{source_tokens} source tokens; estimated ~{input_tokens} input and "
             f"~{output_tokens} output tokens including thinking, {calls} calls)")
 
@@ -998,11 +1221,14 @@ def cmd_plan(args) -> int:
     if not selected:
         raise SelectionError("selection is empty")
     state = classify(selected, data["cache"], args.force)
+    positions = {block["unit_id"]: index for index, block in enumerate(data["blocks"])}
+    groups = group_paragraph_units(state["todo"], positions, data["blocks"])
     print(f"stem: {data['stem']}")
     print(f"selected: {len(selected)} units")
     print(f"cached: {len(state['cached'])}")
     print(f"verbatim (no API call): {len(state['verbatim'])}")
-    print(estimate_text(state))
+    print(f"paragraph groups: {len(groups)}")
+    print(estimate_text(state, len(groups)))
     print(f"glossary: {data['glossary_name']} ({len(data['entries'])} terms, "
           f"sha256 {data['glossary_sha'][:12]})")
     for conflict in data["conflicts"]:
@@ -1059,6 +1285,7 @@ def cmd_run(args) -> int:
     first_map = first_occurrence_map(data["blocks"], entries)
     doc_line = document_line(root, stem, index_row(root, stem))
     positions = {block["unit_id"]: index for index, block in enumerate(data["blocks"])}
+    todo_groups = group_paragraph_units(state["todo"], positions, data["blocks"])
     lock = threading.Lock()
     output_path = out / "translation.jsonl"
     glossary_sha = glossary_digest(entries)
@@ -1076,30 +1303,38 @@ def cmd_run(args) -> int:
             block_text(block), (block.get("layout") or {}).get("page_breaks") or [])
         finish(block, text, [])
 
-    def work(block: dict) -> tuple[dict, str, list[dict]]:
-        messages = build_messages(block, positions[block["unit_id"]], data["blocks"],
-                                  data["cache"], entries, first_map, doc_line)
-        zh, flags = translate_unit(block, messages, system, args.model, entries,
-                                   usage_log)
-        return block, zh, flags
+    def work(group: list[dict]) -> list[tuple[dict, str, list[dict]]]:
+        if len(group) == 1:
+            block = group[0]
+            messages = build_messages(block, positions[block["unit_id"]], data["blocks"],
+                                      data["cache"], entries, first_map, doc_line)
+            zh, flags = translate_unit(block, messages, system, args.model, entries,
+                                       usage_log)
+            return [(block, zh, flags)]
+        messages = build_group_messages(group, data["blocks"], data["cache"], entries,
+                                        first_map, doc_line, positions)
+        return translate_group(group, messages, system, args.model, entries, usage_log)
 
     if state["todo"]:
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            futures = {pool.submit(work, block): block for block in state["todo"]}
+            futures = {pool.submit(work, group): group for group in todo_groups}
             for future in as_completed(futures):
-                block = futures[future]
+                group = futures[future]
                 try:
-                    finished_block, zh, flags = future.result()
-                except Exception as exc:  # noqa: BLE001 - per-unit isolation
-                    failures.append(f"{block['unit_id']}: {exc}")
+                    results = future.result()
+                except Exception as exc:  # noqa: BLE001 - per-group isolation
+                    for block in group:
+                        failures.append(f"{block['unit_id']}: {exc}")
                     continue
-                finish(finished_block, zh, flags)
+                for finished_block, zh, flags in results:
+                    finish(finished_block, zh, flags)
 
     compacted = compact_translation(output_path, data["blocks"])
     totals = usage_totals(usage_log)
     print(f"run: {stem}")
     print(f"selected: {len(selected)}  cached: {len(state['cached'])}  "
           f"verbatim: {len(state['verbatim'])}  "
+          f"paragraphs: {len(todo_groups)}  "
           f"translated: {len(state['todo']) - len(failures)}  failed: {len(failures)}")
     if terms_written:
         print(f"glossary terms proposed: {terms_written}")

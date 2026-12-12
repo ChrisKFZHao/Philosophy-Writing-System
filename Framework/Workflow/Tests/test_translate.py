@@ -396,6 +396,89 @@ class PromptTests(TranslateTestCase):
         self.assertIn("（首次出现）", text)
 
 
+class ParagraphGroupTests(TranslateTestCase):
+    def test_groups_only_adjacent_continuations(self):
+        blocks = [
+            block("u1", "He argues that", page="10"),
+            block("u2", "motion is real. Another paragraph starts.", page="10"),
+            block("u3", "A heading", kind="heading", page="10"),
+            block("u4", "Body after heading.", page="10"),
+        ]
+        positions = {item["unit_id"]: i for i, item in enumerate(blocks)}
+        groups = TRANSLATE.group_paragraph_units(blocks, positions)
+        self.assertEqual([[b["unit_id"] for b in group] for group in groups],
+                         [["u1", "u2"], ["u3"], ["u4"]])
+
+    def test_page_footnotes_bridge_but_do_not_join_a_paragraph(self):
+        blocks = [
+            block("u1", "He argues that", page="10"),
+            block("n1", "1 A footnote.", kind="footnote", page="10"),
+            block("u2", "Motion is real.", page="11"),
+        ]
+        positions = {item["unit_id"]: i for i, item in enumerate(blocks)}
+        groups = TRANSLATE.group_paragraph_units(blocks, positions, blocks)
+        prose = [group for group in groups
+                 if TRANSLATE.block_kind(group[0]) != "footnote"]
+        self.assertEqual([[b["unit_id"] for b in group] for group in prose],
+                         [["u1", "u2"]])
+        self.assertIn(["n1"], [[b["unit_id"] for b in group] for group in groups])
+
+    def test_grouped_run_translates_paragraph_and_splits_markers(self):
+        blocks = [
+            block("u1", "Velocity is", page="10"),
+            block("u2", "fundamental. It grounds position facts.", page="10"),
+        ]
+        self.write_blocks(blocks)
+        api = self.fake(["速度为⟦u1⟧基本的。它奠基位置事实。"])
+        code, out, _ = self.run_main(["run", STEM, "--root", str(self.root),
+                                      "--all", "--no-terms"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(api.calls), 1)
+        prompt = api.calls[0]["messages"][0]["content"]
+        self.assertIn("本段由 2 个相邻译文单元组成", prompt)
+        self.assertIn("⟦u1⟧", prompt)
+        records = TRANSLATE.read_jsonl(self.reader_dir / "translation.jsonl")
+        self.assertEqual([r["zh"] for r in records],
+                         ["速度为", "基本的。它奠基位置事实。"])
+        self.assertIn("paragraphs: 1", out)
+
+    def test_missing_unit_markers_trigger_repair(self):
+        blocks = [
+            block("u1", "Velocity is", page="10"),
+            block("u2", "fundamental.", page="10"),
+        ]
+        self.write_blocks(blocks)
+        api = self.fake(["速度为基本的。", "速度为⟦u1⟧基本的。"])
+        code, _, _ = self.run_main(["run", STEM, "--root", str(self.root),
+                                    "--all", "--no-terms"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(api.calls), 2)
+        repair = api.calls[1]["messages"][-1]["content"]
+        self.assertIn("单元边界标记", repair)
+        records = TRANSLATE.read_jsonl(self.reader_dir / "translation.jsonl")
+        self.assertEqual([r["zh"] for r in records], ["速度为", "基本的。"])
+
+    def test_cached_neighbour_breaks_group_without_retranslation(self):
+        first = block("u1", "Velocity is", page="10")
+        second = block("u2", "fundamental and", page="10")
+        third = block("u3", "important.", page="10")
+        self.write_blocks([first, second, third])
+        self.write_cache([{"unit_id": "u1", "unit_sha256": first["unit_sha256"],
+                           "zh": "速度是"}])
+        api = self.fake(["基本且⟦u1⟧重要的。"])
+        code, out, _ = self.run_main(["run", STEM, "--root", str(self.root),
+                                      "--all", "--no-terms"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(api.calls), 1)
+        new_ids = [r["unit_id"] for r in
+                   TRANSLATE.read_jsonl(self.reader_dir / "translation.jsonl")]
+        self.assertEqual(new_ids, ["u1", "u2", "u3"])
+        records = {r["unit_id"]: r["zh"] for r in
+                   TRANSLATE.read_jsonl(self.reader_dir / "translation.jsonl")}
+        self.assertEqual(records["u1"], "速度是")
+        self.assertIn("cached: 1", out)
+
+
 class RepairTests(TranslateTestCase):
     def test_error_flags_trigger_one_repair_call(self):
         item = block("u1", "one two three four", page="10",

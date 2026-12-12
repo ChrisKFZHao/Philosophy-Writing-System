@@ -179,8 +179,12 @@ class ReaderServeTests(unittest.TestCase):
         status, headers, data = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers.get("Content-Type", ""))
-        self.assertIn(b"READER-TEMPLATE-OK", data)
-        self.assertNotIn(b"__READER_DATA__", data)
+        self.assertIn("文献阅读书架".encode("utf-8"), data)
+        self.assertIn(b"/Author_2019_Title/", data)
+        status2, _, data2 = self.request("GET", "/Author_2019_Title/")
+        self.assertEqual(status2, 200)
+        self.assertIn(b"READER-TEMPLATE-OK", data2)
+        self.assertNotIn(b"__READER_DATA__", data2)
         self.assertTrue(self.out.is_file())
 
     def test_unknown_path_is_404(self):
